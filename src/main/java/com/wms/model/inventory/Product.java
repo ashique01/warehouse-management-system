@@ -20,32 +20,27 @@ public final class Product {
             String category,
             BigDecimal unitPrice,
             int quantity,
-            int reorderLevel
-    ) {
+            int reorderLevel) {
         this.id = requireText(id, "Product ID");
         this.name = requireText(name, "Product name");
         this.category = requireText(category, "Product category");
 
         this.unitPrice = Objects.requireNonNull(
-                unitPrice, "Unit price cannot be null"
-        );
+                unitPrice, "Unit price cannot be null");
 
         if (unitPrice.compareTo(BigDecimal.ZERO) < 0) {
             throw new IllegalArgumentException(
-                    "Unit price cannot be negative"
-            );
+                    "Unit price cannot be negative");
         }
 
         if (quantity < 0) {
             throw new IllegalArgumentException(
-                    "Quantity cannot be negative"
-            );
+                    "Quantity cannot be negative");
         }
 
         if (reorderLevel < 0) {
             throw new IllegalArgumentException(
-                    "Reorder level cannot be negative"
-            );
+                    "Reorder level cannot be negative");
         }
 
         this.quantity = quantity;
@@ -60,8 +55,7 @@ public final class Product {
             BigDecimal unitPrice,
             int quantity,
             int reorderLevel,
-            boolean active
-    ) {
+            boolean active) {
         this.id = id;
         this.name = name;
         this.category = category;
@@ -74,8 +68,7 @@ public final class Product {
     private static String requireText(String value, String fieldName) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(
-                    fieldName + " cannot be empty"
-            );
+                    fieldName + " cannot be empty");
         }
 
         return value.trim();
@@ -116,54 +109,45 @@ public final class Product {
     public Product withStockQuantity(int newQuantity) {
         if (newQuantity < 0) {
             throw new IllegalArgumentException(
-                    "Quantity cannot be negative"
-            );
+                    "Quantity cannot be negative");
         }
 
         return new Product(
                 id, name, category, unitPrice,
-                newQuantity, reorderLevel, active
-        );
+                newQuantity, reorderLevel, active);
     }
 
     public Product withDetails(
             String newName,
             String newCategory,
             BigDecimal newUnitPrice,
-            int newReorderLevel
-    ) {
+            int newReorderLevel) {
         String validatedName = requireText(newName, "Product name");
         String validatedCategory = requireText(
-                newCategory, "Product category"
-        );
+                newCategory, "Product category");
 
         Objects.requireNonNull(
-                newUnitPrice, "Unit price cannot be null"
-        );
+                newUnitPrice, "Unit price cannot be null");
 
         if (newUnitPrice.compareTo(BigDecimal.ZERO) < 0) {
             throw new IllegalArgumentException(
-                    "Unit price cannot be negative"
-            );
+                    "Unit price cannot be negative");
         }
 
         if (newReorderLevel < 0) {
             throw new IllegalArgumentException(
-                    "Reorder level cannot be negative"
-            );
+                    "Reorder level cannot be negative");
         }
 
         return new Product(
                 id, validatedName, validatedCategory,
-                newUnitPrice, quantity, newReorderLevel, active
-        );
+                newUnitPrice, quantity, newReorderLevel, active);
     }
 
     public Product withActiveStatus(boolean newStatus) {
         return new Product(
                 id, name, category, unitPrice,
-                quantity, reorderLevel, newStatus
-        );
+                quantity, reorderLevel, newStatus);
     }
 
     @Override
@@ -177,5 +161,24 @@ public final class Product {
                 ", reorderLevel=" + reorderLevel +
                 ", active=" + active +
                 '}';
+    }
+
+    public static Product restore(
+            String id,
+            String name,
+            String category,
+            BigDecimal unitPrice,
+            int quantity,
+            int reorderLevel,
+            boolean active) {
+        Product product = new Product(
+                id,
+                name,
+                category,
+                unitPrice,
+                quantity,
+                reorderLevel);
+
+        return product.withActiveStatus(active);
     }
 }
