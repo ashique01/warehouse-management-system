@@ -17,6 +17,7 @@ import com.wms.persistence.PointsRepository;
 import com.wms.persistence.ProductRepository;
 import com.wms.persistence.StockTransactionRepository;
 import com.wms.persistence.UserRepository;
+import com.wms.persistence.SnapshotManager;
 
 import com.wms.service.AttendanceService;
 import com.wms.service.EvaluationService;
@@ -26,6 +27,7 @@ import com.wms.service.UserService;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,369 +41,344 @@ import java.util.Objects;
  */
 public final class ApplicationContext {
 
-    private final FileManager fileManager;
 
-    private final UserService userService;
-    private final InventoryService inventoryService;
-    private final AttendanceService attendanceService;
-    private final EvaluationService evaluationService;
-    private final PointsService pointsService;
+        private final UserService userService;
+        private final InventoryService inventoryService;
+        private final AttendanceService attendanceService;
+        private final EvaluationService evaluationService;
+        private final PointsService pointsService;
+        private final Path dataDirectory;
 
-    /**
-     * Starts the application using the default ./data directory.
-     */
-    public ApplicationContext() throws IOException {
-        this(Path.of("data"));
-    }
-
-    /**
-     * Starts the application using the supplied data directory.
-     */
-    public ApplicationContext(Path dataDirectory) throws IOException {
-
-        FileManager manager = new FileManager(dataDirectory);
-
-        UserRepository userRepository =
-                new UserRepository(manager);
-
-        ProductRepository productRepository =
-                new ProductRepository(manager);
-
-        StockTransactionRepository stockRepository =
-                new StockTransactionRepository(manager);
-
-        AttendanceRepository attendanceRepository =
-                new AttendanceRepository(manager);
-
-        EvaluationRepository evaluationRepository =
-                new EvaluationRepository(manager);
-
-        PointsRepository pointsRepository =
-                new PointsRepository(manager);
-
-        /*
-         * Phase 1: Load every dataset before changing service state.
+        /**
+         * Starts the application using the default ./data directory.
          */
-        List<User> users = userRepository.findAll();
+        public ApplicationContext() throws IOException {
+                this(Path.of("data"));
+        }
 
-        List<Product> products = productRepository.findAll();
-
-        List<StockTransaction> stockTransactions =
-                stockRepository.findAll();
-
-        List<AttendanceRecord> attendanceRecords =
-                attendanceRepository.findAll();
-
-        List<Evaluation> evaluations =
-                evaluationRepository.findAll();
-
-        List<PointsTransaction> pointsTransactions =
-                pointsRepository.findAll();
-
-        /*
-         * Phase 2: Validate references across all modules.
+        /**
+         * Starts the application using the supplied data directory.
          */
-        Map<String, User> usersById = indexUsers(users);
+        public ApplicationContext(Path dataDirectory) throws IOException {
 
-        validateStockReferences(
-                stockTransactions,
-                products,
-                usersById
-        );
+                Path rootDirectory = Objects.requireNonNull(
+                                dataDirectory,
+                                "Data directory cannot be null.").toAbsolutePath().normalize();
 
-        validateAttendanceReferences(
-                attendanceRecords,
-                usersById
-        );
+                /*
+                 * Prefer the published snapshot when CURRENT exists.
+                 * Otherwise, support the legacy flat CSV structure.
+                 */
+                Path sourceDirectory = rootDirectory;
+                Path currentManifest = rootDirectory.resolve("CURRENT");
 
-        validateEvaluationReferences(
-                evaluations,
-                usersById
-        );
+                if (Files.exists(currentManifest)) {
 
-        validatePointsReferences(
-                pointsTransactions,
-                usersById
-        );
+                        SnapshotManager snapshotManager = new SnapshotManager(rootDirectory);
 
-        /*
-         * Phase 3: Restore into newly created services.
-         */
-        UserService restoredUserService = new UserService();
-        InventoryService restoredInventoryService =
-                new InventoryService();
+                        sourceDirectory = snapshotManager.getCurrentSnapshot();
 
-        AttendanceService restoredAttendanceService =
-                new AttendanceService();
+                        if (sourceDirectory == null) {
+                                throw new IllegalStateException(
+                                                "CURRENT manifest exists but no snapshot is available.");
+                        }
+                }
 
-        EvaluationService restoredEvaluationService =
-                new EvaluationService(restoredAttendanceService);
+                FileManager manager = new FileManager(sourceDirectory);
 
-        PointsService restoredPointsService =
-                new PointsService(restoredUserService);
+                UserRepository userRepository = new UserRepository(manager);
 
-        restoredUserService.restoreUsers(users);
+                ProductRepository productRepository = new ProductRepository(manager);
 
-        restoredInventoryService.restoreInventory(
-                products,
-                stockTransactions
-        );
+                StockTransactionRepository stockRepository = new StockTransactionRepository(manager);
 
-        restoredAttendanceService.restoreAttendance(
-                attendanceRecords
-        );
+                AttendanceRepository attendanceRepository = new AttendanceRepository(manager);
 
-        restoredEvaluationService.restoreEvaluations(
-                evaluations
-        );
+                EvaluationRepository evaluationRepository = new EvaluationRepository(manager);
 
-        restoredPointsService.restoreTransactions(
-                pointsTransactions
-        );
+                PointsRepository pointsRepository = new PointsRepository(manager);
 
-        /*
-         * Phase 4: Publish initialized application state.
-         * No context is available to callers before this point.
-         */
-        this.fileManager = manager;
+                /*
+                 * Phase 1: Load every dataset before changing service state.
+                 */
+                List<User> users = userRepository.findAll();
 
-        this.userService = restoredUserService;
-        this.inventoryService = restoredInventoryService;
-        this.attendanceService = restoredAttendanceService;
-        this.evaluationService = restoredEvaluationService;
-        this.pointsService = restoredPointsService;
-    }
+                List<Product> products = productRepository.findAll();
 
-    private Map<String, User> indexUsers(List<User> users) {
+                List<StockTransaction> stockTransactions = stockRepository.findAll();
 
-        Map<String, User> indexedUsers = new HashMap<>();
+                List<AttendanceRecord> attendanceRecords = attendanceRepository.findAll();
 
-        for (User user : users) {
-            if (user == null) {
-                throw new IllegalStateException(
-                        "User dataset contains a null record."
-                );
-            }
+                List<Evaluation> evaluations = evaluationRepository.findAll();
 
-            if (indexedUsers.putIfAbsent(user.getId(), user) != null) {
-                throw new IllegalStateException(
-                        "Duplicate user ID: " + user.getId()
-                );
-            }
+                List<PointsTransaction> pointsTransactions = pointsRepository.findAll();
+
+                /*
+                 * Phase 2: Validate references across all modules.
+                 */
+                Map<String, User> usersById = indexUsers(users);
+
+                validateStockReferences(
+                                stockTransactions,
+                                products,
+                                usersById);
+
+                validateAttendanceReferences(
+                                attendanceRecords,
+                                usersById);
+
+                validateEvaluationReferences(
+                                evaluations,
+                                usersById);
+
+                validatePointsReferences(
+                                pointsTransactions,
+                                usersById);
+
+                /*
+                 * Phase 3: Restore into newly created services.
+                 */
+                UserService restoredUserService = new UserService();
+                InventoryService restoredInventoryService = new InventoryService();
+
+                AttendanceService restoredAttendanceService = new AttendanceService();
+
+                EvaluationService restoredEvaluationService = new EvaluationService(restoredAttendanceService);
+
+                PointsService restoredPointsService = new PointsService(restoredUserService);
+
+                restoredUserService.restoreUsers(users);
+
+                restoredInventoryService.restoreInventory(
+                                products,
+                                stockTransactions);
+
+                restoredAttendanceService.restoreAttendance(
+                                attendanceRecords);
+
+                restoredEvaluationService.restoreEvaluations(
+                                evaluations);
+
+                restoredPointsService.restoreTransactions(
+                                pointsTransactions);
+
+                /*
+                 * Phase 4: Publish initialized application state.
+                 * No context is available to callers before this point.
+                 */
+                this.dataDirectory = rootDirectory;
+
+                this.userService = restoredUserService;
+                this.inventoryService = restoredInventoryService;
+                this.attendanceService = restoredAttendanceService;
+                this.evaluationService = restoredEvaluationService;
+                this.pointsService = restoredPointsService;
         }
 
-        return indexedUsers;
-    }
+        private Map<String, User> indexUsers(List<User> users) {
 
-    private void validateStockReferences(
-            List<StockTransaction> transactions,
-            List<Product> products,
-            Map<String, User> usersById
-    ) {
+                Map<String, User> indexedUsers = new HashMap<>();
 
-        Map<String, Product> productsById = new HashMap<>();
+                for (User user : users) {
+                        if (user == null) {
+                                throw new IllegalStateException(
+                                                "User dataset contains a null record.");
+                        }
 
-        for (Product product : products) {
-            productsById.put(product.getId(), product);
+                        if (indexedUsers.putIfAbsent(user.getId(), user) != null) {
+                                throw new IllegalStateException(
+                                                "Duplicate user ID: " + user.getId());
+                        }
+                }
+
+                return indexedUsers;
         }
 
-        for (StockTransaction transaction : transactions) {
+        private void validateStockReferences(
+                        List<StockTransaction> transactions,
+                        List<Product> products,
+                        Map<String, User> usersById) {
 
-            if (!productsById.containsKey(transaction.getProductId())) {
-                throw new IllegalStateException(
-                        "Stock transaction "
-                                + transaction.getTransactionId()
-                                + " references unknown product: "
-                                + transaction.getProductId()
-                );
-            }
+                Map<String, Product> productsById = new HashMap<>();
 
-            requireUser(
-                    usersById,
-                    transaction.getPerformedByUserId(),
-                    "Stock transaction "
-                            + transaction.getTransactionId()
-                            + " performer"
-            );
-        }
-    }
+                for (Product product : products) {
+                        productsById.put(product.getId(), product);
+                }
 
-    private void validateAttendanceReferences(
-            List<AttendanceRecord> records,
-            Map<String, User> usersById
-    ) {
+                for (StockTransaction transaction : transactions) {
 
-        for (AttendanceRecord record : records) {
+                        if (!productsById.containsKey(transaction.getProductId())) {
+                                throw new IllegalStateException(
+                                                "Stock transaction "
+                                                                + transaction.getTransactionId()
+                                                                + " references unknown product: "
+                                                                + transaction.getProductId());
+                        }
 
-            requireStaff(
-                    usersById,
-                    record.getEmployeeId(),
-                    "Attendance record " + record.getRecordId()
-            );
-
-            requireManager(
-                    usersById,
-                    record.getRecordedByUserId(),
-                    "Attendance record " + record.getRecordId()
-                            + " recorder"
-            );
-        }
-    }
-
-    private void validateEvaluationReferences(
-            List<Evaluation> evaluations,
-            Map<String, User> usersById
-    ) {
-
-        for (Evaluation evaluation : evaluations) {
-
-            String context =
-                    "Evaluation " + evaluation.getEvaluationId();
-
-            requireStaff(
-                    usersById,
-                    evaluation.getEmployeeId(),
-                    context + " employee"
-            );
-
-            requireManager(
-                    usersById,
-                    evaluation.getEvaluatedByUserId(),
-                    context + " evaluator"
-            );
-
-            requireOptionalManager(
-                    usersById,
-                    evaluation.getReviewedByUserId(),
-                    context + " reviewer"
-            );
-        }
-    }
-
-    private void validatePointsReferences(
-            List<PointsTransaction> transactions,
-            Map<String, User> usersById
-    ) {
-
-        for (PointsTransaction transaction : transactions) {
-
-            String context =
-                    "Points transaction "
-                            + transaction.getTransactionId();
-
-            requireStaff(
-                    usersById,
-                    transaction.getEmployeeId(),
-                    context + " employee"
-            );
-
-            requireManager(
-                    usersById,
-                    transaction.getCreatedByUserId(),
-                    context + " creator"
-            );
-
-            requireOptionalManager(
-                    usersById,
-                    transaction.getReviewedByUserId(),
-                    context + " reviewer"
-            );
-        }
-    }
-
-    private User requireUser(
-            Map<String, User> usersById,
-            String userId,
-            String context
-    ) {
-
-        if (userId == null || userId.isBlank()) {
-            throw new IllegalStateException(
-                    context + " has no user ID."
-            );
+                        requireUser(
+                                        usersById,
+                                        transaction.getPerformedByUserId(),
+                                        "Stock transaction "
+                                                        + transaction.getTransactionId()
+                                                        + " performer");
+                }
         }
 
-        User user = usersById.get(userId);
+        private void validateAttendanceReferences(
+                        List<AttendanceRecord> records,
+                        Map<String, User> usersById) {
 
-        if (user == null) {
-            throw new IllegalStateException(
-                    context + " references unknown user: " + userId
-            );
+                for (AttendanceRecord record : records) {
+
+                        requireStaff(
+                                        usersById,
+                                        record.getEmployeeId(),
+                                        "Attendance record " + record.getRecordId());
+
+                        requireManager(
+                                        usersById,
+                                        record.getRecordedByUserId(),
+                                        "Attendance record " + record.getRecordId()
+                                                        + " recorder");
+                }
         }
 
-        return user;
-    }
+        private void validateEvaluationReferences(
+                        List<Evaluation> evaluations,
+                        Map<String, User> usersById) {
 
-    private WarehouseStaff requireStaff(
-            Map<String, User> usersById,
-            String userId,
-            String context
-    ) {
+                for (Evaluation evaluation : evaluations) {
 
-        User user = requireUser(usersById, userId, context);
+                        String context = "Evaluation " + evaluation.getEvaluationId();
 
-        if (!(user instanceof WarehouseStaff staff)) {
-            throw new IllegalStateException(
-                    context + " must reference a warehouse staff member: "
-                            + userId
-            );
+                        requireStaff(
+                                        usersById,
+                                        evaluation.getEmployeeId(),
+                                        context + " employee");
+
+                        requireManager(
+                                        usersById,
+                                        evaluation.getEvaluatedByUserId(),
+                                        context + " evaluator");
+
+                        requireOptionalManager(
+                                        usersById,
+                                        evaluation.getReviewedByUserId(),
+                                        context + " reviewer");
+                }
         }
 
-        return staff;
-    }
+        private void validatePointsReferences(
+                        List<PointsTransaction> transactions,
+                        Map<String, User> usersById) {
 
-    private WarehouseManager requireManager(
-            Map<String, User> usersById,
-            String userId,
-            String context
-    ) {
+                for (PointsTransaction transaction : transactions) {
 
-        User user = requireUser(usersById, userId, context);
+                        String context = "Points transaction "
+                                        + transaction.getTransactionId();
 
-        if (!(user instanceof WarehouseManager manager)) {
-            throw new IllegalStateException(
-                    context + " must reference a warehouse manager: "
-                            + userId
-            );
+                        requireStaff(
+                                        usersById,
+                                        transaction.getEmployeeId(),
+                                        context + " employee");
+
+                        requireManager(
+                                        usersById,
+                                        transaction.getCreatedByUserId(),
+                                        context + " creator");
+
+                        requireOptionalManager(
+                                        usersById,
+                                        transaction.getReviewedByUserId(),
+                                        context + " reviewer");
+                }
         }
 
-        return manager;
-    }
+        private User requireUser(
+                        Map<String, User> usersById,
+                        String userId,
+                        String context) {
 
-    private void requireOptionalManager(
-            Map<String, User> usersById,
-            String userId,
-            String context
-    ) {
+                if (userId == null || userId.isBlank()) {
+                        throw new IllegalStateException(
+                                        context + " has no user ID.");
+                }
 
-        if (userId == null || userId.isBlank()) {
-            return;
+                User user = usersById.get(userId);
+
+                if (user == null) {
+                        throw new IllegalStateException(
+                                        context + " references unknown user: " + userId);
+                }
+
+                return user;
         }
 
-        requireManager(usersById, userId, context);
-    }
+        private WarehouseStaff requireStaff(
+                        Map<String, User> usersById,
+                        String userId,
+                        String context) {
 
-    public Path getDataDirectory() {
-        return fileManager.getDataDirectory();
-    }
+                User user = requireUser(usersById, userId, context);
 
-    public UserService getUserService() {
-        return userService;
-    }
+                if (!(user instanceof WarehouseStaff staff)) {
+                        throw new IllegalStateException(
+                                        context + " must reference a warehouse staff member: "
+                                                        + userId);
+                }
 
-    public InventoryService getInventoryService() {
-        return inventoryService;
-    }
+                return staff;
+        }
 
-    public AttendanceService getAttendanceService() {
-        return attendanceService;
-    }
+        private WarehouseManager requireManager(
+                        Map<String, User> usersById,
+                        String userId,
+                        String context) {
 
-    public EvaluationService getEvaluationService() {
-        return evaluationService;
-    }
+                User user = requireUser(usersById, userId, context);
 
-    public PointsService getPointsService() {
-        return pointsService;
-    }
+                if (!(user instanceof WarehouseManager manager)) {
+                        throw new IllegalStateException(
+                                        context + " must reference a warehouse manager: "
+                                                        + userId);
+                }
+
+                return manager;
+        }
+
+        private void requireOptionalManager(
+                        Map<String, User> usersById,
+                        String userId,
+                        String context) {
+
+                if (userId == null || userId.isBlank()) {
+                        return;
+                }
+
+                requireManager(usersById, userId, context);
+        }
+
+        public Path getDataDirectory() {
+                return dataDirectory;
+        }
+
+        public UserService getUserService() {
+                return userService;
+        }
+
+        public InventoryService getInventoryService() {
+                return inventoryService;
+        }
+
+        public AttendanceService getAttendanceService() {
+                return attendanceService;
+        }
+
+        public EvaluationService getEvaluationService() {
+                return evaluationService;
+        }
+
+        public PointsService getPointsService() {
+                return pointsService;
+        }
 }

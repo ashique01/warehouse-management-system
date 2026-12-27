@@ -2,6 +2,9 @@
 package com.wms;
 
 import com.wms.persistence.FileManager;
+import com.wms.persistence.SnapshotManager;
+import com.wms.model.user.Admin;
+import com.wms.persistence.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -10,7 +13,6 @@ import java.nio.file.Path;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
-
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -292,20 +294,95 @@ class ApplicationContextTest {
                 () -> new ApplicationContext(tempDir));
     }
 
-@Test
-void shouldRejectMalformedCsvDuringStartup() throws IOException {
-    Path usersFile = tempDir.resolve("users.csv");
+    @Test
+    void shouldRejectMalformedCsvDuringStartup() throws IOException {
+        Path usersFile = tempDir.resolve("users.csv");
 
-    Files.writeString(
-            usersFile,
-            "id,name,email,role,active\n"
-                    + "ADM001,\"Ashique Murad,ashique@example.com,ADMIN,true\n"
-    );
+        Files.writeString(
+                usersFile,
+                "id,name,email,role,active\n"
+                        + "ADM001,\"Ashique Murad,ashique@example.com,ADMIN,true\n");
 
-    assertThrows(
-            IllegalArgumentException.class,
-            () -> new ApplicationContext(tempDir)
-    );
-}
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new ApplicationContext(tempDir));
+    }
+
+    @Test
+    void shouldLoadPublishedSnapshotInsteadOfLegacyRootFiles()
+            throws IOException {
+
+        Path root = tempDir.resolve("wms-data");
+        Path snapshotDirectory;
+
+        FileManager rootManager = new FileManager(root);
+
+        // Legacy root data contains an older administrator.
+        new UserRepository(rootManager).saveAll(
+                List.of(new Admin(
+                        "OLD001",
+                        "Legacy Administrator",
+                        "old@wms.local")));
+
+        SnapshotManager snapshotManager = new SnapshotManager(root);
+        snapshotDirectory = snapshotManager.createSnapshotDirectory();
+
+        FileManager snapshotFileManager = new FileManager(snapshotDirectory);
+
+        // The published snapshot contains the current administrator.
+        new UserRepository(snapshotFileManager).saveAll(
+                List.of(new Admin(
+                        "NEW001",
+                        "Current Administrator",
+                        "new@wms.local")));
+
+        snapshotManager.publishSnapshot(snapshotDirectory);
+
+        ApplicationContext context = new ApplicationContext(root);
+
+        assertEquals(root.toAbsolutePath().normalize(),
+                context.getDataDirectory());
+
+        assertNotNull(context.getUserService().findById("NEW001"));
+        assertThrows(
+                java.util.NoSuchElementException.class,
+                () -> context.getUserService().findById("OLD001"));
+    }
+
+    @Test
+    void shouldRejectInvalidCurrentManifestInsteadOfUsingLegacyData()
+            throws IOException {
+
+        FileManager fileManager = new FileManager(tempDir);
+
+        new UserRepository(fileManager).saveAll(
+                List.of(new Admin(
+                        "ADM001",
+                        "Legacy Administrator",
+                        "admin@wms.local")));
+
+        Files.writeString(
+                tempDir.resolve("CURRENT"),
+                "invalid-snapshot-reference");
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> new ApplicationContext(tempDir));
+    }
+
+    @Test
+    void shouldRejectCurrentManifestReferencingMissingSnapshot()
+            throws IOException {
+
+        SnapshotManager snapshotManager = new SnapshotManager(tempDir);
+
+        Files.writeString(
+                tempDir.resolve("CURRENT"),
+                "snapshot-12345678-1234-1234-1234-123456789abc");
+
+        assertThrows(
+                IllegalStateException.class,
+                snapshotManager::getCurrentSnapshot);
+    }
 
 }
