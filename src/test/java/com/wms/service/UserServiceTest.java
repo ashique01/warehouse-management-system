@@ -10,6 +10,11 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.ArrayList;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -213,4 +218,118 @@ class UserServiceTest {
 
                 assertEquals(1, service.getUserCount());
         }
+
+        @Test
+        void shouldHandleConcurrentUserCreationAndReads() throws Exception {
+
+                int threadCount = 8;
+                int usersPerThread = 100;
+
+                ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+
+                try {
+                        List<Callable<Void>> tasks = new ArrayList<>();
+
+                        for (int thread = 0; thread < threadCount; thread++) {
+
+                                final int threadId = thread;
+
+                                tasks.add(() -> {
+
+                                        for (int i = 0; i < usersPerThread; i++) {
+
+                                                String userId = String.format(
+                                                                "T%02dU%03d",
+                                                                threadId,
+                                                                i);
+
+                                                userService.addUser(
+                                                                new WarehouseStaff(
+                                                                                userId,
+                                                                                "Concurrent User " + userId,
+                                                                                userId.toLowerCase() + "@test.com"));
+
+                                                // Exercise concurrent read operations.
+                                                userService.getAllUsers();
+                                                userService.searchByRole("STAFF");
+                                                userService.getUserCount();
+                                        }
+
+                                        return null;
+                                });
+                        }
+
+                        List<Future<Void>> results = executor.invokeAll(tasks);
+
+                        // Propagate exceptions from worker threads.
+                        for (Future<Void> result : results) {
+                                result.get();
+                        }
+
+                        assertEquals(
+                                        4 + (threadCount * usersPerThread),
+                                        userService.getUserCount());
+
+                        assertEquals(
+                                        threadCount * usersPerThread,
+                                        userService.searchByRole("STAFF").size() - 2);
+
+                } finally {
+                        executor.shutdownNow();
+                }
+        }
+
+        @Test
+        void shouldNotAllowModifyingUserReturnedByFindById() {
+                User returned = userService.findById("STF001");
+
+                returned.setName("Tampered Name");
+                returned.setEmail("tampered@test.com");
+                returned.setActive(false);
+
+                User stored = userService.findById("STF001");
+
+                assertEquals("Ashique Murad", stored.getName());
+                assertEquals("ashique@test.com", stored.getEmail());
+                assertTrue(stored.isActive());
+        }
+
+        @Test
+        void shouldNotAllowModifyingUsersReturnedByGetAllUsers() {
+                List<User> users = userService.getAllUsers();
+
+                users.get(0).setName("Tampered Name");
+
+                assertNotEquals(
+                                "Tampered Name",
+                                userService.findById(users.get(0).getId()).getName());
+        }
+
+        @Test
+        void shouldNotAllowModifyingUsersReturnedBySearch() {
+                User returned = userService.searchByRole("STAFF").get(0);
+
+                String originalName = userService.findById(returned.getId()).getName();
+
+                returned.setName("Tampered Name");
+
+                assertEquals(
+                                originalName,
+                                userService.findById(returned.getId()).getName());
+        }
+
+        @Test
+        void shouldNotAllowModifyingUserAfterAddingIt() {
+                User original = new WarehouseStaff(
+                                "STF999", "Original Name", "original@test.com");
+
+                userService.addUser(original);
+
+                original.setName("Tampered Name");
+
+                assertEquals(
+                                "Original Name",
+                                userService.findById("STF999").getName());
+        }
+
 }

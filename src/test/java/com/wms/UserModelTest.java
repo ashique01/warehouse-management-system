@@ -28,16 +28,14 @@ class UserModelTest {
     void shouldRejectEmptyUserName() {
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new Admin("ADM001", " ", "admin@test.com")
-        );
+                () -> new Admin("ADM001", " ", "admin@test.com"));
     }
 
     @Test
     void shouldRejectInvalidEmail() {
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new Admin("ADM001", "Admin", "invalid-email")
-        );
+                () -> new Admin("ADM001", "Admin", "invalid-email"));
     }
 
     @Test
@@ -48,5 +46,23 @@ class UserModelTest {
         staff.setName("Updated Name");
 
         assertEquals("Updated Name", staff.getName());
+    }
+
+    @Test
+    void shouldCopyUserPreservingTypeAndActiveStatus() {
+        User original = new WarehouseManager(
+                "MGR001", "Manager", "manager@test.com");
+        original.setActive(false);
+
+        User copy = original.copy();
+
+        assertInstanceOf(WarehouseManager.class, copy);
+        assertEquals(original.getId(), copy.getId());
+        assertEquals(original.getRole(), copy.getRole());
+        assertFalse(copy.isActive());
+
+        copy.setName("Changed Name");
+
+        assertEquals("Manager", original.getName());
     }
 }

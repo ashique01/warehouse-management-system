@@ -1,3 +1,4 @@
+
 package com.wms.model.user;
 
 import java.util.Objects;
@@ -52,13 +53,35 @@ public abstract class User {
 
     public abstract String getRole();
 
+    /**
+     * Creates an independent copy while preserving the concrete user type.
+     */
+    public User copy() {
+        User copy;
+
+        if (this instanceof Admin) {
+            copy = new Admin(id, name, email);
+        } else if (this instanceof WarehouseManager) {
+            copy = new WarehouseManager(id, name, email);
+        } else if (this instanceof WarehouseStaff) {
+            copy = new WarehouseStaff(id, name, email);
+        } else {
+            throw new IllegalStateException(
+                    "Unsupported user subtype: " + getClass().getName());
+        }
+
+        copy.setActive(active);
+        return copy;
+    }
+
     protected static String requireText(String value, String fieldName) {
         Objects.requireNonNull(value, fieldName + " cannot be null.");
 
         String trimmed = value.trim();
 
         if (trimmed.isEmpty()) {
-            throw new IllegalArgumentException(fieldName + " cannot be empty.");
+            throw new IllegalArgumentException(
+                    fieldName + " cannot be empty.");
         }
 
         return trimmed;

@@ -1,15 +1,16 @@
+
 package com.wms.service;
 
 import com.wms.model.user.User;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
-import java.util.Collection;
 
 public class UserService {
 
@@ -20,7 +21,7 @@ public class UserService {
     }
 
     // CREATE
-    public void addUser(User user) {
+    public synchronized void addUser(User user) {
         Objects.requireNonNull(user, "User cannot be null.");
 
         String id = user.getId();
@@ -30,30 +31,24 @@ public class UserService {
                     "A user with ID " + id + " already exists.");
         }
 
-        users.put(id, user);
+        // Store an independent copy to prevent external modification.
+        users.put(id, user.copy());
     }
 
     // READ: Find by ID
-    public User findById(String id) {
-        String validatedId = requireText(id, "User ID");
-
-        User user = users.get(validatedId);
-
-        if (user == null) {
-            throw new NoSuchElementException(
-                    "No user found with ID: " + validatedId);
-        }
-
-        return user;
+    public synchronized User findById(String id) {
+        return findStoredUser(id).copy();
     }
 
     // READ: Get all users
-    public List<User> getAllUsers() {
-        return List.copyOf(new ArrayList<>(users.values()));
+    public synchronized List<User> getAllUsers() {
+        return users.values().stream()
+                .map(User::copy)
+                .toList();
     }
 
     // READ: Search by name
-    public List<User> searchByName(String name) {
+    public synchronized List<User> searchByName(String name) {
         String query = requireText(name, "Search name")
                 .toLowerCase(Locale.ROOT);
 
@@ -61,7 +56,7 @@ public class UserService {
 
         for (User user : users.values()) {
             if (user.getName().toLowerCase(Locale.ROOT).contains(query)) {
-                results.add(user);
+                results.add(user.copy());
             }
         }
 
@@ -69,7 +64,7 @@ public class UserService {
     }
 
     // READ: Search by role
-    public List<User> searchByRole(String role) {
+    public synchronized List<User> searchByRole(String role) {
         String query = requireText(role, "Role")
                 .toUpperCase(Locale.ROOT);
 
@@ -77,7 +72,7 @@ public class UserService {
 
         for (User user : users.values()) {
             if (user.getRole().equalsIgnoreCase(query)) {
-                results.add(user);
+                results.add(user.copy());
             }
         }
 
@@ -85,15 +80,20 @@ public class UserService {
     }
 
     // UPDATE: Name and email
-    public void updateUser(String id, String newName, String newEmail) {
-        User user = findById(id);
+    public synchronized void updateUser(
+            String id,
+            String newName,
+            String newEmail) {
 
-        // Validate everything before changing the user.
+        User user = findStoredUser(id);
+
+        // Validate everything before changing the stored user.
         String validatedName = requireText(newName, "Name");
         String validatedEmail = requireText(newEmail, "Email");
 
         if (!validatedEmail.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) {
-            throw new IllegalArgumentException("Invalid email address.");
+            throw new IllegalArgumentException(
+                    "Invalid email address.");
         }
 
         user.setName(validatedName);
@@ -101,13 +101,16 @@ public class UserService {
     }
 
     // UPDATE: Active status
-    public void updateUserStatus(String id, boolean active) {
-        User user = findById(id);
+    public synchronized void updateUserStatus(
+            String id,
+            boolean active) {
+
+        User user = findStoredUser(id);
         user.setActive(active);
     }
 
     // DELETE
-    public void deleteUser(String id) {
+    public synchronized void deleteUser(String id) {
         String validatedId = requireText(id, "User ID");
 
         User removed = users.remove(validatedId);
@@ -120,7 +123,9 @@ public class UserService {
 
     // RESTORE: Load persisted users during application startup.
     public synchronized void restoreUsers(Collection<User> restoredUsers) {
-        Objects.requireNonNull(restoredUsers, "Restored users cannot be null.");
+        Objects.requireNonNull(
+                restoredUsers,
+                "Restored users cannot be null.");
 
         if (!users.isEmpty()) {
             throw new IllegalStateException(
@@ -130,25 +135,47 @@ public class UserService {
         Map<String, User> restored = new HashMap<>();
 
         for (User user : restoredUsers) {
-            Objects.requireNonNull(user, "Restored user cannot be null.");
+            Objects.requireNonNull(
+                    user,
+                    "Restored user cannot be null.");
 
             String id = user.getId();
 
-            if (restored.putIfAbsent(id, user) != null) {
+            if (restored.putIfAbsent(id, user.copy()) != null) {
                 throw new IllegalArgumentException(
                         "Duplicate user ID in restored data: " + id);
             }
         }
 
+        // Commit only after all restored users pass validation.
         users.putAll(restored);
     }
 
-    public int getUserCount() {
+    // READ: User count
+    public synchronized int getUserCount() {
         return users.size();
     }
 
+    // INTERNAL: Retrieve the canonical stored user.
+    // Only service methods should use this method.
+    private User findStoredUser(String id) {
+        String validatedId = requireText(id, "User ID");
+
+        User user = users.get(validatedId);
+
+        if (user == null) {
+            throw new NoSuchElementException(
+                    "No user found with ID: " + validatedId);
+        }
+
+        return user;
+    }
+
+    // VALIDATION
     private String requireText(String value, String fieldName) {
-        Objects.requireNonNull(value, fieldName + " cannot be null.");
+        Objects.requireNonNull(
+                value,
+                fieldName + " cannot be null.");
 
         String trimmed = value.trim();
 

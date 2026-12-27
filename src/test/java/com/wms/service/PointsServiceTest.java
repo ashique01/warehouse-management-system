@@ -242,7 +242,7 @@ class PointsServiceTest {
 
     @Test
     void shouldRejectInactiveManager() {
-        manager.setActive(false);
+        userService.updateUserStatus("MGR001", false);
 
         assertThrows(
                 IllegalArgumentException.class,
@@ -537,4 +537,5 @@ class PointsServiceTest {
 
         assertEquals(0, pointsService.getTransactionCount());
     }
+
 }
