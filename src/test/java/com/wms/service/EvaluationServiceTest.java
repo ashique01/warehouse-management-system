@@ -7,6 +7,7 @@ import com.wms.model.user.Admin;
 import com.wms.model.user.User;
 import com.wms.model.user.WarehouseManager;
 import com.wms.model.user.WarehouseStaff;
+import com.wms.concurrent.ApplicationLock;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,15 @@ class EvaluationServiceTest {
                 new BigDecimal("85"),
                 new BigDecimal("90"),
                 manager);
+    }
+
+    @Test
+    void shouldRejectDifferentApplicationLock() {
+        ApplicationLock differentLock = new ApplicationLock();
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new EvaluationService(attendanceService, differentLock));
     }
 
     @Test

@@ -23,14 +23,11 @@ import java.util.UUID;
 
 public class EvaluationService {
 
-    private static final BigDecimal PERFORMANCE_WEIGHT =
-            new BigDecimal("0.40");
+    private static final BigDecimal PERFORMANCE_WEIGHT = new BigDecimal("0.40");
 
-    private static final BigDecimal PRODUCTIVITY_WEIGHT =
-            new BigDecimal("0.35");
+    private static final BigDecimal PRODUCTIVITY_WEIGHT = new BigDecimal("0.35");
 
-    private static final BigDecimal ATTENDANCE_WEIGHT =
-            new BigDecimal("0.25");
+    private static final BigDecimal ATTENDANCE_WEIGHT = new BigDecimal("0.25");
 
     private final AttendanceService attendanceService;
 
@@ -47,20 +44,37 @@ public class EvaluationService {
      * Production application code should inject the same ApplicationLock
      * used by AttendanceService and the other application services.
      */
+
     public EvaluationService(AttendanceService attendanceService) {
-        this(attendanceService, new ApplicationLock());
+        this(
+                attendanceService,
+                Objects.requireNonNull(
+                        attendanceService,
+                        "Attendance service cannot be null.")
+                        .getApplicationLock());
     }
 
     public EvaluationService(
             AttendanceService attendanceService,
             ApplicationLock applicationLock) {
+
         this.attendanceService = Objects.requireNonNull(
                 attendanceService,
-                "Attendance service cannot be null");
+                "Attendance service cannot be null.");
 
         this.applicationLock = Objects.requireNonNull(
                 applicationLock,
-                "Application lock cannot be null");
+                "Application lock cannot be null.");
+
+        if (this.attendanceService.getApplicationLock() != this.applicationLock) {
+            throw new IllegalArgumentException(
+                    "Evaluation service and attendance service must share the same application lock.");
+        }
+    }
+
+    // Package-private: used to verify shared lock wiring.
+    ApplicationLock getApplicationLock() {
+        return applicationLock;
     }
 
     // ---------- Evaluation creation and review ----------
@@ -202,11 +216,10 @@ public class EvaluationService {
     }
 
     public List<Evaluation> getAllEvaluations() {
-        return applicationLock.read(() ->
-                evaluations.values().stream()
-                        .sorted(Comparator.comparing(
-                                Evaluation::getWeekStart))
-                        .toList());
+        return applicationLock.read(() -> evaluations.values().stream()
+                .sorted(Comparator.comparing(
+                        Evaluation::getWeekStart))
+                .toList());
     }
 
     public List<Evaluation> getEmployeeEvaluations(
@@ -242,8 +255,7 @@ public class EvaluationService {
                         "Evaluations can only be restored into an empty service.");
             }
 
-            Map<String, Evaluation> evaluationSnapshot =
-                    new HashMap<>();
+            Map<String, Evaluation> evaluationSnapshot = new HashMap<>();
 
             Map<String, String> keySnapshot = new HashMap<>();
 
@@ -261,15 +273,12 @@ public class EvaluationService {
                             "Evaluation period must contain exactly seven days.");
                 }
 
-                boolean hasReviewer =
-                        evaluation.getReviewedByUserId() != null
-                                && !evaluation.getReviewedByUserId().isBlank();
+                boolean hasReviewer = evaluation.getReviewedByUserId() != null
+                        && !evaluation.getReviewedByUserId().isBlank();
 
-                boolean hasReviewTime =
-                        evaluation.getReviewedAt() != null;
+                boolean hasReviewTime = evaluation.getReviewedAt() != null;
 
-                if (evaluation.getStatus()
-                        == EvaluationStatus.PENDING_REVIEW) {
+                if (evaluation.getStatus() == EvaluationStatus.PENDING_REVIEW) {
                     if (hasReviewer || hasReviewTime) {
                         throw new IllegalArgumentException(
                                 "Pending evaluations cannot contain review metadata.");
@@ -390,5 +399,12 @@ public class EvaluationService {
             throw new IllegalArgumentException(
                     fieldName + " cannot be empty");
         }
+    }
+
+    boolean referencesUser(String userId) {
+        return applicationLock.read(() -> evaluations.values().stream()
+                .anyMatch(evaluation -> evaluation.getEmployeeId().equals(userId)
+                        || evaluation.getEvaluatedByUserId().equals(userId)
+                        || userId.equals(evaluation.getReviewedByUserId())));
     }
 }

@@ -38,6 +38,11 @@ public class AttendanceService {
                 "Application lock cannot be null.");
     }
 
+    // Package-private: used to verify shared lock wiring.
+    ApplicationLock getApplicationLock() {
+        return applicationLock;
+    }
+
     // ---------- Attendance CRUD ----------
 
     public AttendanceRecord recordAttendance(
@@ -112,11 +117,10 @@ public class AttendanceService {
     }
 
     public List<AttendanceRecord> getAllRecords() {
-        return applicationLock.read(() ->
-                records.values().stream()
-                        .sorted(Comparator.comparing(
-                                AttendanceRecord::getAttendanceDate))
-                        .toList());
+        return applicationLock.read(() -> records.values().stream()
+                .sorted(Comparator.comparing(
+                        AttendanceRecord::getAttendanceDate))
+                .toList());
     }
 
     public List<AttendanceRecord> getEmployeeRecords(
@@ -131,9 +135,8 @@ public class AttendanceService {
 
             return records.values().stream()
                     .filter(record -> record.getEmployeeId().equals(id))
-                    .filter(record ->
-                            !record.getAttendanceDate().isBefore(startDate)
-                                    && !record.getAttendanceDate().isAfter(endDate))
+                    .filter(record -> !record.getAttendanceDate().isBefore(startDate)
+                            && !record.getAttendanceDate().isAfter(endDate))
                     .sorted(Comparator.comparing(
                             AttendanceRecord::getAttendanceDate))
                     .toList();
@@ -145,8 +148,7 @@ public class AttendanceService {
             LocalDate startDate,
             LocalDate endDate) {
         return applicationLock.read(() -> {
-            List<AttendanceRecord> employeeRecords =
-                    getEmployeeRecords(employeeId, startDate, endDate);
+            List<AttendanceRecord> employeeRecords = getEmployeeRecords(employeeId, startDate, endDate);
 
             int totalCredit = 0;
             int eligibleDays = 0;
@@ -190,8 +192,7 @@ public class AttendanceService {
                         "Attendance can only be restored into an empty service.");
             }
 
-            Map<String, AttendanceRecord> recordSnapshot =
-                    new HashMap<>();
+            Map<String, AttendanceRecord> recordSnapshot = new HashMap<>();
 
             Map<String, String> keySnapshot = new HashMap<>();
 
@@ -202,9 +203,8 @@ public class AttendanceService {
 
                 String recordId = record.getRecordId();
 
-                String attendanceKey =
-                        createKey(record.getEmployeeId(),
-                                record.getAttendanceDate());
+                String attendanceKey = createKey(record.getEmployeeId(),
+                        record.getAttendanceDate());
 
                 if (recordSnapshot.putIfAbsent(
                         recordId, record) != null) {
@@ -258,5 +258,11 @@ public class AttendanceService {
             throw new IllegalArgumentException(
                     fieldName + " cannot be empty");
         }
+    }
+
+    boolean referencesUser(String userId) {
+        return applicationLock
+                .read(() -> records.values().stream().anyMatch(record -> record.getEmployeeId().equals(userId)
+                        || record.getRecordedByUserId().equals(userId)));
     }
 }

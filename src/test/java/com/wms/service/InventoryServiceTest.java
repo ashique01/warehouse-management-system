@@ -7,20 +7,44 @@ import com.wms.model.transaction.StockReceipt;
 import com.wms.model.transaction.StockTransaction;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.wms.concurrent.ApplicationLock;
+import com.wms.model.user.Admin;
+import com.wms.model.user.WarehouseManager;
+import com.wms.model.user.WarehouseStaff;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.NoSuchElementException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class InventoryServiceTest {
 
     private InventoryService inventoryService;
+    private UserService userService;
+    private ApplicationLock applicationLock;
 
     @BeforeEach
     void setUp() {
-        inventoryService = new InventoryService();
+        applicationLock = new ApplicationLock();
+        userService = new UserService(applicationLock);
+
+        userService.addUser(
+                new Admin("U001", "System Admin", "admin@test.com"));
+
+        userService.addUser(
+                new WarehouseStaff("U002", "Warehouse Staff", "staff@test.com"));
+
+        userService.addUser(
+                new WarehouseManager(
+                        "MGR001", "Warehouse Manager", "manager@test.com"));
+
+        inventoryService = createInventoryService();
         inventoryService.addProduct(createProduct());
+    }
+
+    private InventoryService createInventoryService() {
+        return new InventoryService(userService, applicationLock);
     }
 
     private Product createProduct() {
@@ -31,6 +55,15 @@ class InventoryServiceTest {
                 new BigDecimal("49.99"),
                 20,
                 5);
+    }
+
+    @Test
+    void shouldRejectDifferentApplicationLock() {
+        ApplicationLock differentLock = new ApplicationLock();
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new InventoryService(userService, differentLock));
     }
 
     @Test
@@ -218,7 +251,7 @@ class InventoryServiceTest {
 
     @Test
     void shouldRestoreProductsAndTransactionHistory() {
-        InventoryService restoredService = new InventoryService();
+        InventoryService restoredService = createInventoryService();
 
         Product restoredProduct = Product.restore(
                 "P001",
@@ -269,7 +302,7 @@ class InventoryServiceTest {
 
     @Test
     void shouldRejectRestorationWithDuplicateProductIds() {
-        InventoryService restoredService = new InventoryService();
+        InventoryService restoredService = createInventoryService();
 
         Product first = createProduct();
 
@@ -294,7 +327,7 @@ class InventoryServiceTest {
 
     @Test
     void shouldRejectTransactionsForUnknownProducts() {
-        InventoryService restoredService = new InventoryService();
+        InventoryService restoredService = createInventoryService();
 
         StockReceipt receipt = new StockReceipt(
                 "TX001",
@@ -316,7 +349,7 @@ class InventoryServiceTest {
 
     @Test
     void shouldRejectDuplicateTransactionIds() {
-        InventoryService restoredService = new InventoryService();
+        InventoryService restoredService = createInventoryService();
 
         StockReceipt receipt = new StockReceipt(
                 "TX001",
@@ -346,7 +379,7 @@ class InventoryServiceTest {
 
     @Test
     void shouldRejectRestorationIntoNonEmptyInventory() {
-        InventoryService restoredService = new InventoryService();
+        InventoryService restoredService = createInventoryService();
 
         restoredService.addProduct(createProduct());
 
@@ -357,5 +390,71 @@ class InventoryServiceTest {
                         List.of()));
 
         assertEquals(1, restoredService.getProductCount());
+    }
+
+    @Test
+    void shouldAllowWarehouseManagerToReceiveStock() {
+        StockReceipt receipt = inventoryService.receiveStock(
+                "P001", 10, "MGR001", "Supplier delivery");
+
+        assertEquals("MGR001", receipt.getPerformedByUserId());
+        assertEquals(30, inventoryService.findProductById("P001").getQuantity());
+    }
+
+    @Test
+    void shouldRejectWarehouseStaffReceivingStock() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> inventoryService.receiveStock(
+                        "P001", 10, "U002", "Supplier delivery"));
+
+        assertEquals(20, inventoryService.findProductById("P001").getQuantity());
+        assertEquals(0, inventoryService.getTransactionCount());
+    }
+
+    @Test
+    void shouldAllowWarehouseStaffToIssueStock() {
+        StockIssue issue = inventoryService.issueStock(
+                "P001", 5, "U002", "Department request");
+
+        assertEquals("U002", issue.getPerformedByUserId());
+        assertEquals(15, inventoryService.findProductById("P001").getQuantity());
+    }
+
+    @Test
+    void shouldRejectUnknownUserPerformingStockOperation() {
+        assertThrows(
+                NoSuchElementException.class,
+                () -> inventoryService.receiveStock(
+                        "P001", 5, "UNKNOWN", "Delivery"));
+
+        assertEquals(20, inventoryService.findProductById("P001").getQuantity());
+        assertEquals(0, inventoryService.getTransactionCount());
+    }
+
+    @Test
+    void shouldRejectInactiveUserPerformingStockOperation() {
+        userService.updateUserStatus("U001", false);
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> inventoryService.receiveStock(
+                        "P001", 5, "U001", "Delivery"));
+
+        assertEquals(20, inventoryService.findProductById("P001").getQuantity());
+        assertEquals(0, inventoryService.getTransactionCount());
+    }
+
+    @Test
+    void shouldRejectInactiveStaffIssuingStock() {
+        userService.updateUserStatus("U002", false);
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> inventoryService.issueStock(
+                        "P001", 5, "U002", "Department request"));
+
+        assertEquals(20, inventoryService.findProductById("P001").getQuantity());
+        assertEquals(0, inventoryService.getTransactionCount());
     }
 }

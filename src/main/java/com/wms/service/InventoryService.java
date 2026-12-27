@@ -6,6 +6,11 @@ import com.wms.model.inventory.Product;
 import com.wms.model.transaction.StockIssue;
 import com.wms.model.transaction.StockReceipt;
 import com.wms.model.transaction.StockTransaction;
+import com.wms.model.user.Admin;
+import com.wms.model.user.User;
+import com.wms.model.user.WarehouseManager;
+import com.wms.model.user.WarehouseStaff;
+
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -20,23 +25,30 @@ import java.util.Set;
 import java.util.UUID;
 
 public class InventoryService {
-
     private final Map<String, Product> products = new HashMap<>();
     private final List<StockTransaction> transactions = new ArrayList<>();
+
+    private final UserService userService;
     private final ApplicationLock applicationLock;
 
-    /**
-     * Creates an isolated inventory service.
-     * Production application code should inject the shared ApplicationLock.
-     */
-    public InventoryService() {
-        this(new ApplicationLock());
+    public InventoryService(
+            UserService userService,
+            ApplicationLock applicationLock) {
+
+        this.userService = Objects.requireNonNull(
+                userService, "User service cannot be null.");
+
+        this.applicationLock = Objects.requireNonNull(
+                applicationLock, "Application lock cannot be null.");
+
+        if (this.userService.getApplicationLock() != this.applicationLock) {
+            throw new IllegalArgumentException(
+                    "Inventory service and user service must share the same application lock.");
+        }
     }
 
-    public InventoryService(ApplicationLock applicationLock) {
-        this.applicationLock = Objects.requireNonNull(
-                applicationLock,
-                "Application lock cannot be null.");
+    ApplicationLock getApplicationLock() {
+        return applicationLock;
     }
 
     // ---------- Product CRUD ----------
@@ -154,14 +166,15 @@ public class InventoryService {
             String performedByUserId,
             String reference) {
         return applicationLock.write(() -> {
+            requireStockReceiver(performedByUserId);
+
             Product product = requireActiveProduct(productId);
             validateQuantity(quantity);
 
             int updatedQuantity = Math.addExact(
                     product.getQuantity(), quantity);
 
-            Product updatedProduct =
-                    product.withStockQuantity(updatedQuantity);
+            Product updatedProduct = product.withStockQuantity(updatedQuantity);
 
             StockReceipt receipt = new StockReceipt(
                     UUID.randomUUID().toString(),
@@ -185,6 +198,7 @@ public class InventoryService {
             String performedByUserId,
             String reference) {
         return applicationLock.write(() -> {
+            requireStockIssuer(performedByUserId);
             Product product = requireActiveProduct(productId);
             validateQuantity(quantity);
 
@@ -196,8 +210,7 @@ public class InventoryService {
 
             int updatedQuantity = product.getQuantity() - quantity;
 
-            Product updatedProduct =
-                    product.withStockQuantity(updatedQuantity);
+            Product updatedProduct = product.withStockQuantity(updatedQuantity);
 
             StockIssue issue = new StockIssue(
                     UUID.randomUUID().toString(),
@@ -229,8 +242,7 @@ public class InventoryService {
             String id = productId.trim();
 
             return transactions.stream()
-                    .filter(transaction ->
-                            transaction.getProductId().equals(id))
+                    .filter(transaction -> transaction.getProductId().equals(id))
                     .toList();
         });
     }
@@ -273,8 +285,7 @@ public class InventoryService {
                 }
             }
 
-            List<StockTransaction> transactionSnapshot =
-                    new ArrayList<>();
+            List<StockTransaction> transactionSnapshot = new ArrayList<>();
 
             Set<String> transactionIds = new HashSet<>();
 
@@ -344,5 +355,41 @@ public class InventoryService {
             throw new IllegalArgumentException(
                     fieldName + " cannot be empty");
         }
+    }
+
+    private void requireStockReceiver(String userId) {
+        User user = userService.findById(userId);
+
+        if (!user.isActive()) {
+            throw new IllegalArgumentException(
+                    "Inactive users cannot receive stock.");
+        }
+
+        if (!(user instanceof Admin || user instanceof WarehouseManager)) {
+            throw new IllegalArgumentException(
+                    "Only administrators and warehouse managers "
+                            + "can receive stock.");
+        }
+    }
+
+    private void requireStockIssuer(String userId) {
+        User user = userService.findById(userId);
+
+        if (!user.isActive()) {
+            throw new IllegalArgumentException(
+                    "Inactive users cannot issue stock.");
+        }
+
+        if (!(user instanceof Admin
+                || user instanceof WarehouseManager
+                || user instanceof WarehouseStaff)) {
+            throw new IllegalArgumentException(
+                    "This user role cannot issue stock.");
+        }
+    }
+
+    boolean referencesUser(String userId) {
+        return applicationLock.read(
+                () -> transactions.stream().anyMatch(transaction -> transaction.getPerformedByUserId().equals(userId)));
     }
 }

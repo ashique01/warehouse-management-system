@@ -26,11 +26,9 @@ public class PointsService {
     private final UserService userService;
     private final ApplicationLock applicationLock;
 
-    private final Map<String, PointsTransaction> transactions =
-            new HashMap<>();
+    private final Map<String, PointsTransaction> transactions = new HashMap<>();
 
-    private final Map<String, Integer> employeeBalances =
-            new HashMap<>();
+    private final Map<String, Integer> employeeBalances = new HashMap<>();
 
     /**
      * Compatibility constructor for standalone usage and existing tests.
@@ -38,7 +36,12 @@ public class PointsService {
      * Production application code should inject the shared ApplicationLock.
      */
     public PointsService(UserService userService) {
-        this(userService, new ApplicationLock());
+        this(
+                userService,
+                Objects.requireNonNull(
+                        userService,
+                        "User service cannot be null.")
+                        .getApplicationLock());
     }
 
     public PointsService(
@@ -51,6 +54,16 @@ public class PointsService {
         this.applicationLock = Objects.requireNonNull(
                 applicationLock,
                 "Application lock cannot be null");
+
+        if (this.userService.getApplicationLock() != this.applicationLock) {
+            throw new IllegalArgumentException(
+                    "Points service and user service must share the same application lock.");
+        }
+    }
+
+    // Package-private: used to verify shared lock wiring.
+    ApplicationLock getApplicationLock() {
+        return applicationLock;
     }
 
     // ---------- Restore persisted transactions ----------
@@ -68,8 +81,7 @@ public class PointsService {
                         "Transactions can only be restored into an empty service");
             }
 
-            Map<String, PointsTransaction> restoredMap =
-                    new HashMap<>();
+            Map<String, PointsTransaction> restoredMap = new HashMap<>();
 
             // Validate and index all transactions first.
             for (PointsTransaction transaction : restoredTransactions) {
@@ -100,18 +112,15 @@ public class PointsService {
             // Reconstruct balances from approved transactions only.
             Map<String, Integer> restoredBalances = new HashMap<>();
 
-            List<PointsTransaction> approvedTransactions =
-                    restoredMap.values().stream()
-                            .filter(transaction ->
-                                    transaction.getStatus()
-                                            == PointsTransactionStatus.APPROVED)
-                            .sorted(
-                                    Comparator
-                                            .comparing(
-                                                    PointsTransaction::getReviewedAt)
-                                            .thenComparing(
-                                                    PointsTransaction::getTransactionId))
-                            .toList();
+            List<PointsTransaction> approvedTransactions = restoredMap.values().stream()
+                    .filter(transaction -> transaction.getStatus() == PointsTransactionStatus.APPROVED)
+                    .sorted(
+                            Comparator
+                                    .comparing(
+                                            PointsTransaction::getReviewedAt)
+                                    .thenComparing(
+                                            PointsTransaction::getTransactionId))
+                    .toList();
 
             for (PointsTransaction transaction : approvedTransactions) {
                 String employeeId = transaction.getEmployeeId();
@@ -217,8 +226,7 @@ public class PointsService {
         return applicationLock.write(() -> {
             WarehouseManager manager = validateManager(managerId);
 
-            PointsTransaction transaction =
-                    findRequiredTransaction(transactionId);
+            PointsTransaction transaction = findRequiredTransaction(transactionId);
 
             ensurePending(transaction);
 
@@ -274,8 +282,7 @@ public class PointsService {
                         "A rejection reason is required");
             }
 
-            PointsTransaction transaction =
-                    findRequiredTransaction(transactionId);
+            PointsTransaction transaction = findRequiredTransaction(transactionId);
 
             ensurePending(transaction);
 
@@ -317,11 +324,10 @@ public class PointsService {
     // ---------- Transaction history ----------
 
     public List<PointsTransaction> getAllTransactions() {
-        return applicationLock.read(() ->
-                transactions.values().stream()
-                        .sorted(Comparator.comparing(
-                                PointsTransaction::getCreatedAt))
-                        .toList());
+        return applicationLock.read(() -> transactions.values().stream()
+                .sorted(Comparator.comparing(
+                        PointsTransaction::getCreatedAt))
+                .toList());
     }
 
     public List<PointsTransaction> getEmployeeTransactions(
@@ -332,8 +338,7 @@ public class PointsService {
             String id = employeeId.trim();
 
             return transactions.values().stream()
-                    .filter(transaction ->
-                            transaction.getEmployeeId().equals(id))
+                    .filter(transaction -> transaction.getEmployeeId().equals(id))
                     .sorted(Comparator.comparing(
                             PointsTransaction::getCreatedAt))
                     .toList();
@@ -341,14 +346,11 @@ public class PointsService {
     }
 
     public List<PointsTransaction> getPendingTransactions() {
-        return applicationLock.read(() ->
-                transactions.values().stream()
-                        .filter(transaction ->
-                                transaction.getStatus()
-                                        == PointsTransactionStatus.PENDING_APPROVAL)
-                        .sorted(Comparator.comparing(
-                                PointsTransaction::getCreatedAt))
-                        .toList());
+        return applicationLock.read(() -> transactions.values().stream()
+                .filter(transaction -> transaction.getStatus() == PointsTransactionStatus.PENDING_APPROVAL)
+                .sorted(Comparator.comparing(
+                        PointsTransaction::getCreatedAt))
+                .toList());
     }
 
     public int getTransactionCount() {
@@ -409,8 +411,7 @@ public class PointsService {
                     "Transaction ID cannot be empty");
         }
 
-        PointsTransaction transaction =
-                transactions.get(transactionId.trim());
+        PointsTransaction transaction = transactions.get(transactionId.trim());
 
         if (transaction == null) {
             throw new NoSuchElementException(
@@ -421,8 +422,7 @@ public class PointsService {
     }
 
     private void ensurePending(PointsTransaction transaction) {
-        if (transaction.getStatus()
-                != PointsTransactionStatus.PENDING_APPROVAL) {
+        if (transaction.getStatus() != PointsTransactionStatus.PENDING_APPROVAL) {
             throw new IllegalStateException(
                     "Only pending transactions can be reviewed");
         }
@@ -444,5 +444,12 @@ public class PointsService {
             throw new IllegalArgumentException(
                     "A transaction reason is required");
         }
+    }
+
+    boolean referencesUser(String userId) {
+        return applicationLock.read(() -> transactions.values().stream()
+                .anyMatch(transaction -> transaction.getEmployeeId().equals(userId)
+                        || transaction.getCreatedByUserId().equals(userId)
+                        || userId.equals(transaction.getReviewedByUserId())));
     }
 }

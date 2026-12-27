@@ -3,14 +3,20 @@ package com.wms;
 
 import com.wms.concurrent.ApplicationLock;
 
+
+
+import com.wms.model.inventory.Product;
+import com.wms.model.transaction.StockIssue;
+import com.wms.model.transaction.StockReceipt;
+import com.wms.model.user.Admin;
+import com.wms.model.user.User;
+import com.wms.model.user.WarehouseManager;
+import com.wms.model.user.WarehouseStaff;
 import com.wms.model.attendance.AttendanceRecord;
 import com.wms.model.evaluation.Evaluation;
 import com.wms.model.points.PointsTransaction;
 import com.wms.model.transaction.StockTransaction;
-import com.wms.model.user.User;
-import com.wms.model.user.WarehouseManager;
-import com.wms.model.user.WarehouseStaff;
-import com.wms.model.inventory.Product;
+
 
 import com.wms.persistence.AttendanceRepository;
 import com.wms.persistence.EvaluationRepository;
@@ -26,6 +32,7 @@ import com.wms.service.EvaluationService;
 import com.wms.service.InventoryService;
 import com.wms.service.PointsService;
 import com.wms.service.UserService;
+import com.wms.service.UserManagementService;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -50,6 +57,7 @@ public final class ApplicationContext {
         private final PointsService pointsService;
         private final Path dataDirectory;
         private final ApplicationLock applicationLock;
+        private final UserManagementService userManagementService;
 
         /**
          * Starts the application using the default ./data directory.
@@ -139,9 +147,6 @@ public final class ApplicationContext {
 
                 /*
                  * Phase 3: Restore into newly created services.
-                 */
-                /*
-                 * Phase 3: Restore into newly created services.
                  *
                  * All services share one application-wide synchronization lock.
                  */
@@ -149,7 +154,7 @@ public final class ApplicationContext {
 
                 UserService restoredUserService = new UserService(sharedLock);
 
-                InventoryService restoredInventoryService = new InventoryService(sharedLock);
+                InventoryService restoredInventoryService = new InventoryService(restoredUserService, sharedLock);
 
                 AttendanceService restoredAttendanceService = new AttendanceService(sharedLock);
 
@@ -159,6 +164,13 @@ public final class ApplicationContext {
 
                 PointsService restoredPointsService = new PointsService(
                                 restoredUserService,
+                                sharedLock);
+                UserManagementService restoredUserManagementService = new UserManagementService(
+                                restoredUserService,
+                                restoredInventoryService,
+                                restoredAttendanceService,
+                                restoredEvaluationService,
+                                restoredPointsService,
                                 sharedLock);
 
                 restoredUserService.restoreUsers(users);
@@ -180,10 +192,6 @@ public final class ApplicationContext {
                  * Phase 4: Publish initialized application state.
                  * No context is available to callers before this point.
                  */
-                /*
-                 * Phase 4: Publish initialized application state.
-                 * No context is available to callers before this point.
-                 */
                 this.dataDirectory = rootDirectory;
                 this.applicationLock = sharedLock;
 
@@ -192,6 +200,7 @@ public final class ApplicationContext {
                 this.attendanceService = restoredAttendanceService;
                 this.evaluationService = restoredEvaluationService;
                 this.pointsService = restoredPointsService;
+                this.userManagementService = restoredUserManagementService;
         }
 
         private Map<String, User> indexUsers(List<User> users) {
@@ -234,12 +243,39 @@ public final class ApplicationContext {
                                                                 + transaction.getProductId());
                         }
 
-                        requireUser(
-                                        usersById,
-                                        transaction.getPerformedByUserId(),
-                                        "Stock transaction "
-                                                        + transaction.getTransactionId()
-                                                        + " performer");
+                        User performer = usersById.get(transaction.getPerformedByUserId());
+
+                        if (performer == null) {
+                                throw new IllegalStateException(
+                                                "Stock transaction "
+                                                                + transaction.getTransactionId()
+                                                                + " references unknown performer: "
+                                                                + transaction.getPerformedByUserId());
+                        }
+
+                        boolean authorized;
+
+                        if (transaction instanceof StockReceipt) {
+                                authorized = performer instanceof Admin
+                                                || performer instanceof WarehouseManager;
+
+                        } else if (transaction instanceof StockIssue) {
+                                authorized = performer instanceof Admin
+                                                || performer instanceof WarehouseManager
+                                                || performer instanceof WarehouseStaff;
+
+                        } else {
+                                throw new IllegalStateException(
+                                                "Unsupported stock transaction type: "
+                                                                + transaction.getTransactionType());
+                        }
+
+                        if (!authorized) {
+                                throw new IllegalStateException(
+                                                "Stock transaction "
+                                                                + transaction.getTransactionId()
+                                                                + " has an unauthorized performer role.");
+                        }
                 }
         }
 
@@ -403,5 +439,9 @@ public final class ApplicationContext {
 
         public ApplicationLock getApplicationLock() {
                 return applicationLock;
+        }
+
+        public UserManagementService getUserManagementService() {
+                return userManagementService;
         }
 }

@@ -464,4 +464,109 @@ class ApplicationContextTest {
         }
     }
 
+    @Test
+    void shouldRejectStockReceiptPerformedByWarehouseStaff()
+            throws IOException {
+
+        FileManager fileManager = new FileManager(tempDir);
+
+        writeCsv(fileManager, "users.csv",
+                List.of("id", "name", "email", "role", "active"),
+                List.of(
+                        List.of("STF001", "Staff", "staff@wms.local",
+                                "STAFF", "true")));
+
+        writeCsv(fileManager, "products.csv",
+                List.of("id", "name", "category", "unit_price",
+                        "quantity", "reorder_level", "active"),
+                List.of(
+                        List.of("PRD001", "Safety Gloves", "Safety",
+                                "12.50", "20", "5", "true")));
+
+        writeCsv(fileManager, "stock_transactions.csv",
+                List.of("transaction_id", "product_id", "type",
+                        "quantity", "timestamp", "performed_by_user_id",
+                        "reference"),
+                List.of(
+                        List.of("STK001", "PRD001", "RECEIPT", "5",
+                                "2026-12-21T10:00:00Z", "STF001",
+                                "Unauthorized receipt")));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> new ApplicationContext(tempDir));
+    }
+
+    @Test
+    void shouldAcceptStockIssuePerformedByWarehouseStaff()
+            throws IOException {
+
+        FileManager fileManager = new FileManager(tempDir);
+
+        writeCsv(fileManager, "users.csv",
+                List.of("id", "name", "email", "role", "active"),
+                List.of(
+                        List.of("STF001", "Staff", "staff@wms.local",
+                                "STAFF", "true")));
+
+        writeCsv(fileManager, "products.csv",
+                List.of("id", "name", "category", "unit_price",
+                        "quantity", "reorder_level", "active"),
+                List.of(
+                        List.of("PRD001", "Safety Gloves", "Safety",
+                                "12.50", "20", "5", "true")));
+
+        writeCsv(fileManager, "stock_transactions.csv",
+                List.of("transaction_id", "product_id", "type",
+                        "quantity", "timestamp", "performed_by_user_id",
+                        "reference"),
+                List.of(
+                        List.of("STK001", "PRD001", "ISSUE", "5",
+                                "2026-12-21T10:00:00Z", "STF001",
+                                "Department issue")));
+
+        ApplicationContext context = new ApplicationContext(tempDir);
+
+        assertEquals(1, context.getInventoryService().getTransactionCount());
+
+        assertEquals(
+                "ISSUE",
+                context.getInventoryService().getAllTransactions()
+                        .get(0).getTransactionType());
+    }
+    @Test
+void shouldAcceptHistoricalStockReceiptFromInactiveManager()
+        throws IOException {
+
+    FileManager fileManager = new FileManager(tempDir);
+
+    writeCsv(fileManager, "users.csv",
+            List.of("id", "name", "email", "role", "active"),
+            List.of(
+                    List.of("MGR001", "Manager", "manager@wms.local",
+                            "MANAGER", "false")));
+
+    writeCsv(fileManager, "products.csv",
+            List.of("id", "name", "category", "unit_price",
+                    "quantity", "reorder_level", "active"),
+            List.of(
+                    List.of("PRD001", "Safety Gloves", "Safety",
+                            "12.50", "20", "5", "true")));
+
+    writeCsv(fileManager, "stock_transactions.csv",
+            List.of("transaction_id", "product_id", "type",
+                    "quantity", "timestamp", "performed_by_user_id",
+                    "reference"),
+            List.of(
+                    List.of("STK001", "PRD001", "RECEIPT", "5",
+                            "2026-12-21T10:00:00Z", "MGR001",
+                            "Historical receipt")));
+
+    ApplicationContext context = new ApplicationContext(tempDir);
+
+    assertEquals(1, context.getInventoryService().getTransactionCount());
+
+    assertFalse(context.getUserService().findById("MGR001").isActive());
+}
+
 }

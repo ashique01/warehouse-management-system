@@ -8,6 +8,7 @@ import com.wms.model.user.Admin;
 import com.wms.model.user.User;
 import com.wms.model.user.WarehouseManager;
 import com.wms.model.user.WarehouseStaff;
+import com.wms.concurrent.ApplicationLock;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -70,6 +71,15 @@ class PointsServiceTest {
                 points,
                 "Failure to follow warehouse procedures",
                 "MGR001");
+    }
+
+    @Test
+    void shouldRejectDifferentApplicationLock() {
+        ApplicationLock differentLock = new ApplicationLock();
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new PointsService(userService, differentLock));
     }
 
     @Test

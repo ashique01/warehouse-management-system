@@ -28,6 +28,11 @@ public class UserService {
                 applicationLock, "Application lock cannot be null.");
     }
 
+    // Package-private: used to verify shared lock wiring.
+    ApplicationLock getApplicationLock() {
+        return applicationLock;
+    }
+
     // CREATE
     public void addUser(User user) {
         applicationLock.write(() -> {
@@ -52,10 +57,9 @@ public class UserService {
 
     // READ: Get all users
     public List<User> getAllUsers() {
-        return applicationLock.read(() ->
-                users.values().stream()
-                        .map(User::copy)
-                        .toList());
+        return applicationLock.read(() -> users.values().stream()
+                .map(User::copy)
+                .toList());
     }
 
     // READ: Search by name
@@ -127,7 +131,7 @@ public class UserService {
     }
 
     // DELETE
-    public void deleteUser(String id) {
+    void deleteUser(String id) {
         applicationLock.write(() -> {
             String validatedId = requireText(id, "User ID");
 
