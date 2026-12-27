@@ -24,15 +24,13 @@ class AttendanceServiceTest {
 
     private AttendanceRecord record(
             int day,
-            AttendanceStatus status
-    ) {
+            AttendanceStatus status) {
         return attendanceService.recordAttendance(
                 "U001",
                 monday.plusDays(day),
                 status,
                 "MANAGER001",
-                "Test attendance"
-        );
+                "Test attendance");
     }
 
     @Test
@@ -51,8 +49,7 @@ class AttendanceServiceTest {
 
         assertThrows(
                 IllegalArgumentException.class,
-                () -> record(0, AttendanceStatus.ABSENT)
-        );
+                () -> record(0, AttendanceStatus.ABSENT));
 
         assertEquals(1, attendanceService.getRecordCount());
     }
@@ -62,8 +59,7 @@ class AttendanceServiceTest {
         record(0, AttendanceStatus.PRESENT);
 
         AttendanceRecord found = attendanceService.findAttendance(
-                "U001", monday
-        );
+                "U001", monday);
 
         assertNotNull(found);
         assertEquals(AttendanceStatus.PRESENT, found.getStatus());
@@ -78,14 +74,12 @@ class AttendanceServiceTest {
     void shouldUpdateAttendanceRecord() {
         record(0, AttendanceStatus.LATE);
 
-        AttendanceRecord updated =
-                attendanceService.updateAttendance(
-                        "U001",
-                        monday,
-                        AttendanceStatus.PRESENT,
-                        "MANAGER002",
-                        "Corrected attendance"
-                );
+        AttendanceRecord updated = attendanceService.updateAttendance(
+                "U001",
+                monday,
+                AttendanceStatus.PRESENT,
+                "MANAGER002",
+                "Corrected attendance");
 
         assertEquals(AttendanceStatus.PRESENT, updated.getStatus());
         assertEquals("MANAGER002", updated.getRecordedByUserId());
@@ -101,9 +95,7 @@ class AttendanceServiceTest {
                         monday,
                         AttendanceStatus.PRESENT,
                         "MANAGER001",
-                        ""
-                )
-        );
+                        ""));
     }
 
     @Test
@@ -116,8 +108,7 @@ class AttendanceServiceTest {
         record(5, AttendanceStatus.ABSENT);
 
         double score = attendanceService.calculateAttendanceScore(
-                "U001", monday, monday.plusDays(6)
-        );
+                "U001", monday, monday.plusDays(6));
 
         assertEquals(75.0, score, 0.001);
     }
@@ -129,8 +120,7 @@ class AttendanceServiceTest {
         record(2, AttendanceStatus.APPROVED_LEAVE);
 
         double score = attendanceService.calculateAttendanceScore(
-                "U001", monday, monday.plusDays(6)
-        );
+                "U001", monday, monday.plusDays(6));
 
         assertEquals(100.0, score, 0.001);
     }
@@ -141,8 +131,7 @@ class AttendanceServiceTest {
         record(1, AttendanceStatus.ABSENT);
 
         double score = attendanceService.calculateAttendanceScore(
-                "U001", monday, monday.plusDays(6)
-        );
+                "U001", monday, monday.plusDays(6));
 
         assertEquals(0.0, score, 0.001);
     }
@@ -154,9 +143,7 @@ class AttendanceServiceTest {
         assertThrows(
                 IllegalStateException.class,
                 () -> attendanceService.calculateAttendanceScore(
-                        "U001", monday, monday.plusDays(6)
-                )
-        );
+                        "U001", monday, monday.plusDays(6)));
     }
 
     @Test
@@ -165,12 +152,10 @@ class AttendanceServiceTest {
         record(1, AttendanceStatus.LATE);
         record(2, AttendanceStatus.ABSENT);
 
-        List<AttendanceRecord> results =
-                attendanceService.getEmployeeRecords(
-                        "U001",
-                        monday,
-                        monday.plusDays(1)
-                );
+        List<AttendanceRecord> results = attendanceService.getEmployeeRecords(
+                "U001",
+                monday,
+                monday.plusDays(1));
 
         assertEquals(2, results.size());
     }
@@ -179,13 +164,11 @@ class AttendanceServiceTest {
     void shouldReturnImmutableRecordList() {
         record(0, AttendanceStatus.PRESENT);
 
-        List<AttendanceRecord> records =
-                attendanceService.getAllRecords();
+        List<AttendanceRecord> records = attendanceService.getAllRecords();
 
         assertThrows(
                 UnsupportedOperationException.class,
-                records::clear
-        );
+                records::clear);
     }
 
     @Test
@@ -195,8 +178,114 @@ class AttendanceServiceTest {
                 () -> attendanceService.getEmployeeRecords(
                         "U001",
                         monday.plusDays(2),
-                        monday
-                )
-        );
+                        monday));
+    }
+
+    @Test
+    void shouldRestoreAttendanceRecords() {
+        AttendanceService service = new AttendanceService();
+
+        AttendanceRecord present = new AttendanceRecord(
+                "ATT001",
+                "EMP001",
+                LocalDate.of(2026, 12, 21),
+                AttendanceStatus.PRESENT,
+                "MGR001",
+                "On time");
+
+        AttendanceRecord late = new AttendanceRecord(
+                "ATT002",
+                "EMP002",
+                LocalDate.of(2026, 12, 21),
+                AttendanceStatus.LATE,
+                "MGR001",
+                "Late arrival");
+
+        service.restoreAttendance(List.of(present, late));
+
+        assertEquals(2, service.getAllRecords().size());
+        assertTrue(service.getAllRecords().stream()
+                .anyMatch(record -> record.getRecordId().equals("ATT001")));
+
+        assertTrue(service.getAllRecords().stream()
+                .anyMatch(record -> record.getRecordId().equals("ATT002")));
+    }
+
+    @Test
+    void shouldRejectDuplicateAttendanceRecordIds() {
+        AttendanceService service = new AttendanceService();
+
+        AttendanceRecord first = new AttendanceRecord(
+                "ATT001", "EMP001",
+                LocalDate.of(2026, 12, 21),
+                AttendanceStatus.PRESENT, "MGR001", "");
+
+        AttendanceRecord duplicate = new AttendanceRecord(
+                "ATT001", "EMP002",
+                LocalDate.of(2026, 12, 21),
+                AttendanceStatus.LATE, "MGR001", "");
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.restoreAttendance(List.of(first, duplicate)));
+
+        assertTrue(service.getAllRecords().isEmpty());
+    }
+
+    @Test
+    void shouldRejectDuplicateEmployeeAttendanceOnSameDate() {
+        AttendanceService service = new AttendanceService();
+
+        AttendanceRecord first = new AttendanceRecord(
+                "ATT001", "EMP001",
+                LocalDate.of(2026, 12, 21),
+                AttendanceStatus.PRESENT, "MGR001", "");
+
+        AttendanceRecord duplicate = new AttendanceRecord(
+                "ATT002", "EMP001",
+                LocalDate.of(2026, 12, 21),
+                AttendanceStatus.LATE, "MGR001", "");
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> service.restoreAttendance(List.of(first, duplicate)));
+
+        assertTrue(service.getAllRecords().isEmpty());
+    }
+
+    @Test
+    void shouldRejectNullAttendanceRecord() {
+        AttendanceService service = new AttendanceService();
+
+        assertThrows(
+                NullPointerException.class,
+                () -> service.restoreAttendance(
+                        java.util.Arrays.asList(
+                                new AttendanceRecord(
+                                        "ATT001", "EMP001",
+                                        LocalDate.of(2026, 12, 21),
+                                        AttendanceStatus.PRESENT,
+                                        "MGR001", ""),
+                                null)));
+
+        assertTrue(service.getAllRecords().isEmpty());
+    }
+
+    @Test
+    void shouldRejectRestorationIntoNonEmptyService() {
+        AttendanceService service = new AttendanceService();
+
+        AttendanceRecord existing = new AttendanceRecord(
+                "ATT001", "EMP001",
+                LocalDate.of(2026, 12, 21),
+                AttendanceStatus.PRESENT, "MGR001", "");
+
+        service.restoreAttendance(List.of(existing));
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.restoreAttendance(List.of()));
+
+        assertEquals(1, service.getAllRecords().size());
     }
 }
