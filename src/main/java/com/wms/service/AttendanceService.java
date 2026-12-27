@@ -11,11 +11,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Collection;
+import java.util.Objects;
 
 public class AttendanceService {
 
-    private final Map<String, AttendanceRecord> records =
-            new HashMap<>();
+    private final Map<String, AttendanceRecord> records = new HashMap<>();
 
     // Key format: employeeId + "|" + attendanceDate
     private final Map<String, String> recordKeys = new HashMap<>();
@@ -25,16 +26,14 @@ public class AttendanceService {
             LocalDate date,
             AttendanceStatus status,
             String recordedByUserId,
-            String notes
-    ) {
+            String notes) {
         requireText(employeeId, "Employee ID");
 
         String key = createKey(employeeId.trim(), date);
 
         if (recordKeys.containsKey(key)) {
             throw new IllegalArgumentException(
-                    "Attendance already recorded for this employee and date"
-            );
+                    "Attendance already recorded for this employee and date");
         }
 
         AttendanceRecord record = new AttendanceRecord(
@@ -43,8 +42,7 @@ public class AttendanceService {
                 date,
                 status,
                 recordedByUserId,
-                notes
-        );
+                notes);
 
         records.put(record.getRecordId(), record);
         recordKeys.put(key, record.getRecordId());
@@ -57,15 +55,13 @@ public class AttendanceService {
             LocalDate date,
             AttendanceStatus newStatus,
             String recordedByUserId,
-            String notes
-    ) {
+            String notes) {
         String key = createKey(employeeId, date);
         String existingRecordId = recordKeys.get(key);
 
         if (existingRecordId == null) {
             throw new IllegalArgumentException(
-                    "Attendance record not found"
-            );
+                    "Attendance record not found");
         }
 
         AttendanceRecord updated = new AttendanceRecord(
@@ -74,8 +70,7 @@ public class AttendanceService {
                 date,
                 newStatus,
                 recordedByUserId,
-                notes
-        );
+                notes);
 
         records.put(existingRecordId, updated);
 
@@ -84,8 +79,7 @@ public class AttendanceService {
 
     public synchronized AttendanceRecord findAttendance(
             String employeeId,
-            LocalDate date
-    ) {
+            LocalDate date) {
         String key = createKey(employeeId, date);
         String recordId = recordKeys.get(key);
 
@@ -95,40 +89,33 @@ public class AttendanceService {
     public synchronized List<AttendanceRecord> getAllRecords() {
         return records.values().stream()
                 .sorted(Comparator.comparing(
-                        AttendanceRecord::getAttendanceDate
-                ))
+                        AttendanceRecord::getAttendanceDate))
                 .toList();
     }
 
     public synchronized List<AttendanceRecord> getEmployeeRecords(
             String employeeId,
             LocalDate startDate,
-            LocalDate endDate
-    ) {
+            LocalDate endDate) {
         requireText(employeeId, "Employee ID");
         validateDateRange(startDate, endDate);
 
         String id = employeeId.trim();
 
         return records.values().stream()
-                .filter(record ->
-                        record.getEmployeeId().equals(id))
-                .filter(record ->
-                        !record.getAttendanceDate().isBefore(startDate)
-                                && !record.getAttendanceDate().isAfter(endDate))
+                .filter(record -> record.getEmployeeId().equals(id))
+                .filter(record -> !record.getAttendanceDate().isBefore(startDate)
+                        && !record.getAttendanceDate().isAfter(endDate))
                 .sorted(Comparator.comparing(
-                        AttendanceRecord::getAttendanceDate
-                ))
+                        AttendanceRecord::getAttendanceDate))
                 .toList();
     }
 
     public synchronized double calculateAttendanceScore(
             String employeeId,
             LocalDate startDate,
-            LocalDate endDate
-    ) {
-        List<AttendanceRecord> employeeRecords =
-                getEmployeeRecords(employeeId, startDate, endDate);
+            LocalDate endDate) {
+        List<AttendanceRecord> employeeRecords = getEmployeeRecords(employeeId, startDate, endDate);
 
         int totalCredit = 0;
         int eligibleDays = 0;
@@ -147,8 +134,7 @@ public class AttendanceService {
         if (eligibleDays == 0) {
             throw new IllegalStateException(
                     "Cannot calculate attendance score: "
-                            + "no eligible attendance records"
-            );
+                            + "no eligible attendance records");
         }
 
         return (double) totalCredit / eligibleDays;
@@ -158,13 +144,53 @@ public class AttendanceService {
         return records.size();
     }
 
+    // RESTORE: Load persisted attendance during application startup.
+    public synchronized void restoreAttendance(
+            Collection<AttendanceRecord> restoredRecords) {
+        Objects.requireNonNull(
+                restoredRecords,
+                "Restored attendance records cannot be null.");
+
+        if (!records.isEmpty() || !recordKeys.isEmpty()) {
+            throw new IllegalStateException(
+                    "Attendance can only be restored into an empty service.");
+        }
+
+        Map<String, AttendanceRecord> recordSnapshot = new HashMap<>();
+        Map<String, String> keySnapshot = new HashMap<>();
+
+        for (AttendanceRecord record : restoredRecords) {
+            Objects.requireNonNull(
+                    record,
+                    "Restored attendance cannot contain null records.");
+
+            String recordId = record.getRecordId();
+
+            String attendanceKey = record.getEmployeeId() + "|" + record.getAttendanceDate();
+
+            if (recordSnapshot.putIfAbsent(recordId, record) != null) {
+                throw new IllegalArgumentException(
+                        "Duplicate attendance record ID: " + recordId);
+            }
+
+            if (keySnapshot.putIfAbsent(attendanceKey, recordId) != null) {
+                throw new IllegalArgumentException(
+                        "Duplicate attendance for employee/date: "
+                                + attendanceKey);
+            }
+        }
+
+        // Commit only after all records have passed validation.
+        records.putAll(recordSnapshot);
+        recordKeys.putAll(keySnapshot);
+    }
+
     private String createKey(String employeeId, LocalDate date) {
         requireText(employeeId, "Employee ID");
 
         if (date == null) {
             throw new IllegalArgumentException(
-                    "Attendance date cannot be null"
-            );
+                    "Attendance date cannot be null");
         }
 
         return employeeId.trim() + "|" + date;
@@ -172,26 +198,22 @@ public class AttendanceService {
 
     private void validateDateRange(
             LocalDate startDate,
-            LocalDate endDate
-    ) {
+            LocalDate endDate) {
         if (startDate == null || endDate == null) {
             throw new IllegalArgumentException(
-                    "Date range cannot contain null values"
-            );
+                    "Date range cannot contain null values");
         }
 
         if (startDate.isAfter(endDate)) {
             throw new IllegalArgumentException(
-                    "Start date cannot be after end date"
-            );
+                    "Start date cannot be after end date");
         }
     }
 
     private void requireText(String value, String fieldName) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(
-                    fieldName + " cannot be empty"
-            );
+                    fieldName + " cannot be empty");
         }
     }
 }
