@@ -1,36 +1,61 @@
+
 package com.wms;
 
-import com.wms.model.user.Admin;
-import com.wms.model.user.User;
-import com.wms.model.user.WarehouseManager;
-import com.wms.model.user.WarehouseStaff;
-
-import java.util.ArrayList;
-import java.util.List;
+import java.io.IOException;
 
 public class Main {
 
     public static void main(String[] args) {
 
-        List<User> users = new ArrayList<>();
-
-        users.add(new Admin("ADM001", "System Administrator",
-                "admin@wms.local"));
-
-        users.add(new WarehouseManager("MGR001", "Warehouse Manager",
-                "manager@wms.local"));
-
-        users.add(new WarehouseStaff("STF001", "Warehouse Staff",
-                "staff@wms.local"));
-
         System.out.println("======================================");
         System.out.println("     WAREHOUSE MANAGEMENT SYSTEM");
         System.out.println("======================================");
 
-        for (User user : users) {
-            System.out.println(user);
-        }
+        try {
+            ApplicationContext context = new ApplicationContext();
 
-        System.out.println("\nApplication started successfully.");
+            System.out.println("\nApplication started successfully.");
+            System.out.println("--------------------------------------");
+
+            System.out.println(
+                    "Data directory: "
+                            + context.getDataDirectory()
+            );
+
+            System.out.println("\nLoaded records:");
+            System.out.println(
+                    "Users:               "
+                            + context.getUserService().getUserCount()
+            );
+            System.out.println(
+                    "Products:            "
+                            + context.getInventoryService().getProductCount()
+            );
+            System.out.println(
+                    "Stock transactions:  "
+                            + context.getInventoryService().getTransactionCount()
+            );
+            System.out.println(
+                    "Attendance records:   "
+                            + context.getAttendanceService().getRecordCount()
+            );
+            System.out.println(
+                    "Evaluations:          "
+                            + context.getEvaluationService().getEvaluationCount()
+            );
+            System.out.println(
+                    "Points transactions: "
+                            + context.getPointsService().getTransactionCount()
+            );
+
+            System.out.println("--------------------------------------");
+
+        } catch (IOException | IllegalStateException
+                 | IllegalArgumentException exception) {
+
+            System.err.println("\nApplication startup failed.");
+            System.err.println("Reason: " + exception.getMessage());
+            System.exit(1);
+        }
     }
 }
