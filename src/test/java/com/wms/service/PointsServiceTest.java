@@ -13,6 +13,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.NoSuchElementException;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -24,26 +27,22 @@ class PointsServiceTest {
     private final User employee = new WarehouseStaff(
             "STF001",
             "Test Employee",
-            "employee@wms.local"
-    );
+            "employee@wms.local");
 
     private final User manager = new WarehouseManager(
             "MGR001",
             "Test Manager",
-            "manager@wms.local"
-    );
+            "manager@wms.local");
 
     private final User secondManager = new WarehouseManager(
             "MGR002",
             "Second Manager",
-            "manager2@wms.local"
-    );
+            "manager2@wms.local");
 
     private final User admin = new Admin(
             "ADM001",
             "Test Admin",
-            "admin@wms.local"
-    );
+            "admin@wms.local");
 
     @BeforeEach
     void setUp() {
@@ -62,8 +61,7 @@ class PointsServiceTest {
                 "STF001",
                 50,
                 "Excellent warehouse performance",
-                "MGR001"
-        );
+                "MGR001");
     }
 
     private Penalty createPenalty(int points) {
@@ -71,8 +69,7 @@ class PointsServiceTest {
                 "STF001",
                 points,
                 "Failure to follow warehouse procedures",
-                "MGR001"
-        );
+                "MGR001");
     }
 
     @Test
@@ -85,8 +82,7 @@ class PointsServiceTest {
 
         assertEquals(
                 PointsTransactionStatus.PENDING_APPROVAL,
-                reward.getStatus()
-        );
+                reward.getStatus());
 
         assertEquals(0, pointsService.getEmployeeBalance("STF001"));
     }
@@ -100,8 +96,7 @@ class PointsServiceTest {
 
         assertEquals(
                 PointsTransactionStatus.PENDING_APPROVAL,
-                penalty.getStatus()
-        );
+                penalty.getStatus());
 
         assertEquals(0, pointsService.getEmployeeBalance("STF001"));
     }
@@ -110,17 +105,14 @@ class PointsServiceTest {
     void shouldApproveRewardAndIncreaseBalance() {
         Reward reward = createReward();
 
-        PointsTransaction approved =
-                pointsService.approveTransaction(
-                        reward.getTransactionId(),
-                        "MGR002",
-                        "Verified performance"
-                );
+        PointsTransaction approved = pointsService.approveTransaction(
+                reward.getTransactionId(),
+                "MGR002",
+                "Verified performance");
 
         assertEquals(
                 PointsTransactionStatus.APPROVED,
-                approved.getStatus()
-        );
+                approved.getStatus());
 
         assertEquals("MGR002", approved.getReviewedByUserId());
         assertNotNull(approved.getReviewedAt());
@@ -139,17 +131,14 @@ class PointsServiceTest {
     void shouldRejectRewardWithoutChangingBalance() {
         Reward reward = createReward();
 
-        PointsTransaction rejected =
-                pointsService.rejectTransaction(
-                        reward.getTransactionId(),
-                        "MGR002",
-                        "Insufficient supporting evidence"
-                );
+        PointsTransaction rejected = pointsService.rejectTransaction(
+                reward.getTransactionId(),
+                "MGR002",
+                "Insufficient supporting evidence");
 
         assertEquals(
                 PointsTransactionStatus.REJECTED,
-                rejected.getStatus()
-        );
+                rejected.getStatus());
 
         assertEquals(0, pointsService.getEmployeeBalance("STF001"));
     }
@@ -161,8 +150,7 @@ class PointsServiceTest {
         pointsService.rejectTransaction(
                 penalty.getTransactionId(),
                 "MGR002",
-                "Penalty not justified"
-        );
+                "Penalty not justified");
 
         assertEquals(0, pointsService.getEmployeeBalance("STF001"));
     }
@@ -174,16 +162,14 @@ class PointsServiceTest {
         pointsService.approveTransaction(
                 reward.getTransactionId(),
                 "MGR002",
-                "Approved"
-        );
+                "Approved");
 
         Penalty penalty = createPenalty(20);
 
         pointsService.approveTransaction(
                 penalty.getTransactionId(),
                 "MGR002",
-                "Penalty approved"
-        );
+                "Penalty approved");
 
         assertEquals(30, pointsService.getEmployeeBalance("STF001"));
     }
@@ -197,18 +183,14 @@ class PointsServiceTest {
                 () -> pointsService.approveTransaction(
                         penalty.getTransactionId(),
                         "MGR002",
-                        "Approve penalty"
-                )
-        );
+                        "Approve penalty"));
 
         assertEquals(0, pointsService.getEmployeeBalance("STF001"));
 
         assertEquals(
                 PointsTransactionStatus.PENDING_APPROVAL,
                 pointsService.findTransaction(
-                        penalty.getTransactionId()
-                ).getStatus()
-        );
+                        penalty.getTransactionId()).getStatus());
     }
 
     @Test
@@ -218,17 +200,14 @@ class PointsServiceTest {
         pointsService.approveTransaction(
                 reward.getTransactionId(),
                 "MGR002",
-                "Approved"
-        );
+                "Approved");
 
         assertThrows(
                 IllegalStateException.class,
                 () -> pointsService.approveTransaction(
                         reward.getTransactionId(),
                         "MGR002",
-                        "Approve again"
-                )
-        );
+                        "Approve again"));
 
         assertEquals(50, pointsService.getEmployeeBalance("STF001"));
     }
@@ -240,17 +219,14 @@ class PointsServiceTest {
         pointsService.approveTransaction(
                 reward.getTransactionId(),
                 "MGR002",
-                "Approved"
-        );
+                "Approved");
 
         assertThrows(
                 IllegalStateException.class,
                 () -> pointsService.rejectTransaction(
                         reward.getTransactionId(),
                         "MGR002",
-                        "Reject after approval"
-                )
-        );
+                        "Reject after approval"));
     }
 
     @Test
@@ -261,9 +237,7 @@ class PointsServiceTest {
                         "STF001",
                         20,
                         "Reward reason",
-                        "ADM001"
-                )
-        );
+                        "ADM001"));
     }
 
     @Test
@@ -272,8 +246,7 @@ class PointsServiceTest {
 
         assertThrows(
                 IllegalArgumentException.class,
-                this::createReward
-        );
+                this::createReward);
     }
 
     @Test
@@ -284,9 +257,7 @@ class PointsServiceTest {
                         "ADM001",
                         20,
                         "Reward reason",
-                        "MGR001"
-                )
-        );
+                        "MGR001"));
     }
 
     @Test
@@ -294,16 +265,12 @@ class PointsServiceTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> pointsService.createReward(
-                        "STF001", 0, "Reason", "MGR001"
-                )
-        );
+                        "STF001", 0, "Reason", "MGR001"));
 
         assertThrows(
                 IllegalArgumentException.class,
                 () -> pointsService.createPenalty(
-                        "STF001", -5, "Reason", "MGR001"
-                )
-        );
+                        "STF001", -5, "Reason", "MGR001"));
     }
 
     @Test
@@ -311,9 +278,7 @@ class PointsServiceTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> pointsService.createReward(
-                        "STF001", 20, " ", "MGR001"
-                )
-        );
+                        "STF001", 20, " ", "MGR001"));
     }
 
     @Test
@@ -321,20 +286,15 @@ class PointsServiceTest {
         Reward reward = createReward();
         Penalty penalty = createPenalty(10);
 
-        List<PointsTransaction> history =
-                pointsService.getEmployeeTransactions("STF001");
+        List<PointsTransaction> history = pointsService.getEmployeeTransactions("STF001");
 
         assertEquals(2, history.size());
         assertTrue(history.stream().anyMatch(
                 t -> t.getTransactionId().equals(
-                        reward.getTransactionId()
-                )
-        ));
+                        reward.getTransactionId())));
         assertTrue(history.stream().anyMatch(
                 t -> t.getTransactionId().equals(
-                        penalty.getTransactionId()
-                )
-        ));
+                        penalty.getTransactionId())));
     }
 
     @Test
@@ -345,8 +305,7 @@ class PointsServiceTest {
         pointsService.approveTransaction(
                 reward.getTransactionId(),
                 "MGR002",
-                "Approved"
-        );
+                "Approved");
 
         assertEquals(1, pointsService.getPendingTransactions().size());
     }
@@ -355,13 +314,11 @@ class PointsServiceTest {
     void shouldReturnImmutableTransactionHistory() {
         createReward();
 
-        List<PointsTransaction> history =
-                pointsService.getAllTransactions();
+        List<PointsTransaction> history = pointsService.getAllTransactions();
 
         assertThrows(
                 UnsupportedOperationException.class,
-                history::clear
-        );
+                history::clear);
     }
 
     @Test
@@ -378,15 +335,206 @@ class PointsServiceTest {
                 () -> pointsService.rejectTransaction(
                         reward.getTransactionId(),
                         "MGR002",
-                        " "
-                )
-        );
+                        " "));
 
         assertEquals(
                 PointsTransactionStatus.PENDING_APPROVAL,
                 pointsService.findTransaction(
-                        reward.getTransactionId()
-                ).getStatus()
-        );
+                        reward.getTransactionId()).getStatus());
+    }
+
+    @Test
+    void shouldRestoreApprovedRewardsAndPenaltiesInApprovalOrder() {
+        Instant firstApproval = Instant.parse("2026-12-01T10:00:00Z");
+        Instant secondApproval = Instant.parse("2026-12-02T10:00:00Z");
+
+        Reward reward = new Reward(
+                "REW001",
+                "STF001",
+                100,
+                "Performance reward",
+                "MGR001",
+                Instant.parse("2026-12-01T09:00:00Z"),
+                PointsTransactionStatus.APPROVED,
+                "MGR002",
+                firstApproval,
+                "Approved");
+
+        Penalty penalty = new Penalty(
+                "PEN001",
+                "STF001",
+                30,
+                "Procedure violation",
+                "MGR001",
+                Instant.parse("2026-12-01T08:00:00Z"),
+                PointsTransactionStatus.APPROVED,
+                "MGR002",
+                secondApproval,
+                "Approved");
+
+        pointsService.restoreTransactions(List.of(penalty, reward));
+
+        assertEquals(2, pointsService.getTransactionCount());
+        assertEquals(70, pointsService.getEmployeeBalance("STF001"));
+    }
+
+    @Test
+    void shouldIgnorePendingAndRejectedTransactionsWhenRestoringBalance() {
+        Reward approved = new Reward(
+                "REW001", "STF001", 100,
+                "Approved reward", "MGR001",
+                Instant.parse("2026-12-01T09:00:00Z"),
+                PointsTransactionStatus.APPROVED,
+                "MGR002",
+                Instant.parse("2026-12-01T10:00:00Z"),
+                "Approved");
+
+        Reward pending = new Reward(
+                "REW002", "STF001", 50,
+                "Pending reward", "MGR001",
+                Instant.parse("2026-12-02T09:00:00Z"),
+                PointsTransactionStatus.PENDING_APPROVAL,
+                null, null, "");
+
+        Penalty rejected = new Penalty(
+                "PEN001", "STF001", 40,
+                "Rejected penalty", "MGR001",
+                Instant.parse("2026-12-03T09:00:00Z"),
+                PointsTransactionStatus.REJECTED,
+                "MGR002",
+                Instant.parse("2026-12-03T10:00:00Z"),
+                "Rejected");
+
+        pointsService.restoreTransactions(
+                List.of(approved, pending, rejected));
+
+        assertEquals(3, pointsService.getTransactionCount());
+        assertEquals(100, pointsService.getEmployeeBalance("STF001"));
+        assertEquals(1, pointsService.getPendingTransactions().size());
+    }
+
+    @Test
+    void shouldRejectDuplicateTransactionIdsDuringRestoration() {
+        Reward first = new Reward(
+                "DUP001", "STF001", 50,
+                "First reward", "MGR001",
+                Instant.now(),
+                PointsTransactionStatus.PENDING_APPROVAL,
+                null, null, "");
+
+        Reward second = new Reward(
+                "DUP001", "STF001", 100,
+                "Second reward", "MGR001",
+                Instant.now(),
+                PointsTransactionStatus.PENDING_APPROVAL,
+                null, null, "");
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> pointsService.restoreTransactions(
+                        List.of(first, second)));
+
+        assertEquals(0, pointsService.getTransactionCount());
+        assertEquals(0, pointsService.getEmployeeBalance("STF001"));
+    }
+
+    @Test
+    void shouldRejectUnknownEmployeeDuringRestoration() {
+        Reward reward = new Reward(
+                "REW001", "UNKNOWN", 50,
+                "Historical reward", "MGR001",
+                Instant.now(),
+                PointsTransactionStatus.PENDING_APPROVAL,
+                null, null, "");
+
+        assertThrows(
+                NoSuchElementException.class,
+                () -> pointsService.restoreTransactions(List.of(reward)));
+
+        assertEquals(0, pointsService.getTransactionCount());
+    }
+
+    @Test
+    void shouldRejectNullRestorationCollection() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> pointsService.restoreTransactions(null));
+    }
+
+    @Test
+    void shouldRejectNullTransactionDuringRestoration() {
+        List<PointsTransaction> records = new ArrayList<>();
+        records.add(null);
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> pointsService.restoreTransactions(records));
+
+        assertEquals(0, pointsService.getTransactionCount());
+    }
+
+    @Test
+    void shouldRejectRestorationIntoNonEmptyService() {
+        createReward();
+
+        Reward restored = new Reward(
+                "REW002", "STF001", 50,
+                "Another reward", "MGR001",
+                Instant.now(),
+                PointsTransactionStatus.PENDING_APPROVAL,
+                null, null, "");
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> pointsService.restoreTransactions(List.of(restored)));
+
+        assertEquals(1, pointsService.getTransactionCount());
+    }
+
+    @Test
+    void shouldRejectApprovedPenaltyThatCreatesNegativeBalance() {
+        Penalty penalty = new Penalty(
+                "PEN001", "STF001", 50,
+                "Invalid historical penalty", "MGR001",
+                Instant.parse("2026-12-01T09:00:00Z"),
+                PointsTransactionStatus.APPROVED,
+                "MGR002",
+                Instant.parse("2026-12-01T10:00:00Z"),
+                "Approved");
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> pointsService.restoreTransactions(List.of(penalty)));
+
+        assertEquals(0, pointsService.getTransactionCount());
+        assertEquals(0, pointsService.getEmployeeBalance("STF001"));
+    }
+
+    @Test
+    void shouldRejectRewardBalanceOverflowDuringRestoration() {
+        Reward first = new Reward(
+                "REW001", "STF001", Integer.MAX_VALUE,
+                "Large reward", "MGR001",
+                Instant.parse("2026-12-01T08:00:00Z"),
+                PointsTransactionStatus.APPROVED,
+                "MGR002",
+                Instant.parse("2026-12-01T09:00:00Z"),
+                "Approved");
+
+        Reward second = new Reward(
+                "REW002", "STF001", 1,
+                "Overflow reward", "MGR001",
+                Instant.parse("2026-12-02T08:00:00Z"),
+                PointsTransactionStatus.APPROVED,
+                "MGR002",
+                Instant.parse("2026-12-02T09:00:00Z"),
+                "Approved");
+
+        assertThrows(
+                ArithmeticException.class,
+                () -> pointsService.restoreTransactions(
+                        List.of(first, second)));
+
+        assertEquals(0, pointsService.getTransactionCount());
     }
 }
