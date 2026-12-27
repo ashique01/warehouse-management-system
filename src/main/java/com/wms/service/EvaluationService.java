@@ -16,32 +16,28 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Collection;
+import java.util.Objects;
 
 public class EvaluationService {
 
-    private static final BigDecimal PERFORMANCE_WEIGHT =
-            new BigDecimal("0.40");
+    private static final BigDecimal PERFORMANCE_WEIGHT = new BigDecimal("0.40");
 
-    private static final BigDecimal PRODUCTIVITY_WEIGHT =
-            new BigDecimal("0.35");
+    private static final BigDecimal PRODUCTIVITY_WEIGHT = new BigDecimal("0.35");
 
-    private static final BigDecimal ATTENDANCE_WEIGHT =
-            new BigDecimal("0.25");
+    private static final BigDecimal ATTENDANCE_WEIGHT = new BigDecimal("0.25");
 
     private final AttendanceService attendanceService;
 
-    private final Map<String, Evaluation> evaluations =
-            new HashMap<>();
+    private final Map<String, Evaluation> evaluations = new HashMap<>();
 
     // One evaluation per employee per week.
-    private final Map<String, String> evaluationKeys =
-            new HashMap<>();
+    private final Map<String, String> evaluationKeys = new HashMap<>();
 
     public EvaluationService(AttendanceService attendanceService) {
         if (attendanceService == null) {
             throw new IllegalArgumentException(
-                    "Attendance service cannot be null"
-            );
+                    "Attendance service cannot be null");
         }
 
         this.attendanceService = attendanceService;
@@ -52,8 +48,7 @@ public class EvaluationService {
             LocalDate weekStart,
             BigDecimal performanceScore,
             BigDecimal productivityScore,
-            User manager
-    ) {
+            User manager) {
         validateManager(manager);
         validateEmployee(employee);
         validateScore(performanceScore, "Performance");
@@ -67,23 +62,20 @@ public class EvaluationService {
 
         if (evaluationKeys.containsKey(key)) {
             throw new IllegalArgumentException(
-                    "An evaluation already exists for this employee and week"
-            );
+                    "An evaluation already exists for this employee and week");
         }
 
         BigDecimal attendanceScore = BigDecimal.valueOf(
                 attendanceService.calculateAttendanceScore(
                         employeeId,
                         weekStart,
-                        weekEnd
-                )
-        ).setScale(2, RoundingMode.HALF_UP);
+                        weekEnd))
+                .setScale(2, RoundingMode.HALF_UP);
 
         BigDecimal finalScore = calculateFinalScore(
                 performanceScore,
                 productivityScore,
-                attendanceScore
-        );
+                attendanceScore);
 
         Evaluation evaluation = new Evaluation(
                 UUID.randomUUID().toString(),
@@ -99,8 +91,7 @@ public class EvaluationService {
                 EvaluationStatus.PENDING_REVIEW,
                 null,
                 null,
-                ""
-        );
+                "");
 
         evaluations.put(evaluation.getEvaluationId(), evaluation);
         evaluationKeys.put(key, evaluation.getEvaluationId());
@@ -111,8 +102,7 @@ public class EvaluationService {
     public synchronized Evaluation approveEvaluation(
             String evaluationId,
             User manager,
-            String comment
-    ) {
+            String comment) {
         validateManager(manager);
 
         Evaluation evaluation = findRequired(evaluationId);
@@ -121,8 +111,7 @@ public class EvaluationService {
                 EvaluationStatus.APPROVED,
                 manager.getId(),
                 comment,
-                Instant.now()
-        );
+                Instant.now());
 
         evaluations.put(approved.getEvaluationId(), approved);
 
@@ -132,14 +121,12 @@ public class EvaluationService {
     public synchronized Evaluation rejectEvaluation(
             String evaluationId,
             User manager,
-            String reason
-    ) {
+            String reason) {
         validateManager(manager);
 
         if (reason == null || reason.isBlank()) {
             throw new IllegalArgumentException(
-                    "A rejection reason is required"
-            );
+                    "A rejection reason is required");
         }
 
         Evaluation evaluation = findRequired(evaluationId);
@@ -148,8 +135,7 @@ public class EvaluationService {
                 EvaluationStatus.REJECTED,
                 manager.getId(),
                 reason,
-                Instant.now()
-        );
+                Instant.now());
 
         evaluations.put(rejected.getEvaluationId(), rejected);
 
@@ -159,8 +145,7 @@ public class EvaluationService {
     public synchronized Evaluation findById(String evaluationId) {
         if (evaluationId == null || evaluationId.isBlank()) {
             throw new IllegalArgumentException(
-                    "Evaluation ID cannot be empty"
-            );
+                    "Evaluation ID cannot be empty");
         }
 
         return evaluations.get(evaluationId.trim());
@@ -168,8 +153,7 @@ public class EvaluationService {
 
     public synchronized Evaluation findByEmployeeAndWeek(
             String employeeId,
-            LocalDate weekStart
-    ) {
+            LocalDate weekStart) {
         String key = createKey(employeeId, weekStart);
         String evaluationId = evaluationKeys.get(key);
 
@@ -181,14 +165,12 @@ public class EvaluationService {
     public synchronized List<Evaluation> getAllEvaluations() {
         return evaluations.values().stream()
                 .sorted(Comparator.comparing(
-                        Evaluation::getWeekStart
-                ))
+                        Evaluation::getWeekStart))
                 .toList();
     }
 
     public synchronized List<Evaluation> getEmployeeEvaluations(
-            String employeeId
-    ) {
+            String employeeId) {
         requireText(employeeId, "Employee ID");
 
         String id = employeeId.trim();
@@ -196,8 +178,7 @@ public class EvaluationService {
         return evaluations.values().stream()
                 .filter(e -> e.getEmployeeId().equals(id))
                 .sorted(Comparator.comparing(
-                        Evaluation::getWeekStart
-                ))
+                        Evaluation::getWeekStart))
                 .toList();
     }
 
@@ -205,11 +186,78 @@ public class EvaluationService {
         return evaluations.size();
     }
 
+    // RESTORE: Load persisted evaluations during application startup.
+    public synchronized void restoreEvaluations(
+            Collection<Evaluation> restoredEvaluations) {
+        Objects.requireNonNull(
+                restoredEvaluations,
+                "Restored evaluations cannot be null.");
+
+        if (!evaluations.isEmpty() || !evaluationKeys.isEmpty()) {
+            throw new IllegalStateException(
+                    "Evaluations can only be restored into an empty service.");
+        }
+
+        Map<String, Evaluation> evaluationSnapshot = new HashMap<>();
+        Map<String, String> keySnapshot = new HashMap<>();
+
+        for (Evaluation evaluation : restoredEvaluations) {
+            Objects.requireNonNull(
+                    evaluation,
+                    "Restored evaluations cannot contain null.");
+
+            // Enforce the same weekly rules as normal evaluation creation.
+            validateWeekStart(evaluation.getWeekStart());
+
+            if (!evaluation.getWeekEnd().equals(
+                    evaluation.getWeekStart().plusDays(6))) {
+                throw new IllegalArgumentException(
+                        "Evaluation period must contain exactly seven days.");
+            }
+            boolean hasReviewer = evaluation.getReviewedByUserId() != null
+                    && !evaluation.getReviewedByUserId().isBlank();
+
+            boolean hasReviewTime = evaluation.getReviewedAt() != null;
+
+            if (evaluation.getStatus() == EvaluationStatus.PENDING_REVIEW) {
+                if (hasReviewer || hasReviewTime) {
+                    throw new IllegalArgumentException(
+                            "Pending evaluations cannot contain review metadata.");
+                }
+            } else {
+                if (!hasReviewer || !hasReviewTime) {
+                    throw new IllegalArgumentException(
+                            "Reviewed evaluations must contain reviewer and review time.");
+                }
+            }
+
+            String evaluationId = evaluation.getEvaluationId();
+
+            String key = createKey(
+                    evaluation.getEmployeeId(),
+                    evaluation.getWeekStart());
+
+            if (evaluationSnapshot.putIfAbsent(
+                    evaluationId, evaluation) != null) {
+                throw new IllegalArgumentException(
+                        "Duplicate evaluation ID: " + evaluationId);
+            }
+
+            if (keySnapshot.putIfAbsent(key, evaluationId) != null) {
+                throw new IllegalArgumentException(
+                        "Duplicate evaluation for employee/week: " + key);
+            }
+        }
+
+        // Commit only after every record has passed validation.
+        evaluations.putAll(evaluationSnapshot);
+        evaluationKeys.putAll(keySnapshot);
+    }
+
     private BigDecimal calculateFinalScore(
             BigDecimal performance,
             BigDecimal productivity,
-            BigDecimal attendance
-    ) {
+            BigDecimal attendance) {
         return performance.multiply(PERFORMANCE_WEIGHT)
                 .add(productivity.multiply(PRODUCTIVITY_WEIGHT))
                 .add(attendance.multiply(ATTENDANCE_WEIGHT))
@@ -223,8 +271,7 @@ public class EvaluationService {
 
         if (evaluation == null) {
             throw new IllegalArgumentException(
-                    "Evaluation not found"
-            );
+                    "Evaluation not found");
         }
 
         return evaluation;
@@ -234,8 +281,7 @@ public class EvaluationService {
         if (!(manager instanceof WarehouseManager)
                 || !manager.isActive()) {
             throw new IllegalArgumentException(
-                    "An active warehouse manager is required"
-            );
+                    "An active warehouse manager is required");
         }
     }
 
@@ -243,48 +289,41 @@ public class EvaluationService {
         if (!(employee instanceof WarehouseStaff)
                 || !employee.isActive()) {
             throw new IllegalArgumentException(
-                    "An active warehouse staff member is required"
-            );
+                    "An active warehouse staff member is required");
         }
     }
 
     private void validateWeekStart(LocalDate weekStart) {
         if (weekStart == null) {
             throw new IllegalArgumentException(
-                    "Week start cannot be null"
-            );
+                    "Week start cannot be null");
         }
 
         if (weekStart.getDayOfWeek() != DayOfWeek.MONDAY) {
             throw new IllegalArgumentException(
-                    "Evaluation week must start on Monday"
-            );
+                    "Evaluation week must start on Monday");
         }
     }
 
     private void validateScore(
             BigDecimal score,
-            String fieldName
-    ) {
+            String fieldName) {
         if (score == null
                 || score.compareTo(BigDecimal.ZERO) < 0
                 || score.compareTo(BigDecimal.valueOf(100)) > 0) {
             throw new IllegalArgumentException(
-                    fieldName + " score must be between 0 and 100"
-            );
+                    fieldName + " score must be between 0 and 100");
         }
     }
 
     private String createKey(
             String employeeId,
-            LocalDate weekStart
-    ) {
+            LocalDate weekStart) {
         requireText(employeeId, "Employee ID");
 
         if (weekStart == null) {
             throw new IllegalArgumentException(
-                    "Week start cannot be null"
-            );
+                    "Week start cannot be null");
         }
 
         validateWeekStart(weekStart);
@@ -295,8 +334,7 @@ public class EvaluationService {
     private void requireText(String value, String fieldName) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(
-                    fieldName + " cannot be empty"
-            );
+                    fieldName + " cannot be empty");
         }
     }
 }
