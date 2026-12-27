@@ -1,18 +1,19 @@
 
 package com.wms.service;
 
+import com.wms.concurrent.ApplicationLock;
 import com.wms.model.attendance.AttendanceRecord;
 import com.wms.model.attendance.AttendanceStatus;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
-import java.util.Collection;
 import java.util.Objects;
+import java.util.UUID;
 
 public class AttendanceService {
 
@@ -21,169 +22,211 @@ public class AttendanceService {
     // Key format: employeeId + "|" + attendanceDate
     private final Map<String, String> recordKeys = new HashMap<>();
 
-    public synchronized AttendanceRecord recordAttendance(
+    private final ApplicationLock applicationLock;
+
+    /**
+     * Creates an isolated attendance service.
+     * Production application code should inject the shared ApplicationLock.
+     */
+    public AttendanceService() {
+        this(new ApplicationLock());
+    }
+
+    public AttendanceService(ApplicationLock applicationLock) {
+        this.applicationLock = Objects.requireNonNull(
+                applicationLock,
+                "Application lock cannot be null.");
+    }
+
+    // ---------- Attendance CRUD ----------
+
+    public AttendanceRecord recordAttendance(
             String employeeId,
             LocalDate date,
             AttendanceStatus status,
             String recordedByUserId,
             String notes) {
-        requireText(employeeId, "Employee ID");
+        return applicationLock.write(() -> {
+            requireText(employeeId, "Employee ID");
 
-        String key = createKey(employeeId.trim(), date);
+            String key = createKey(employeeId, date);
 
-        if (recordKeys.containsKey(key)) {
-            throw new IllegalArgumentException(
-                    "Attendance already recorded for this employee and date");
-        }
+            if (recordKeys.containsKey(key)) {
+                throw new IllegalArgumentException(
+                        "Attendance already recorded for this employee and date");
+            }
 
-        AttendanceRecord record = new AttendanceRecord(
-                UUID.randomUUID().toString(),
-                employeeId,
-                date,
-                status,
-                recordedByUserId,
-                notes);
+            AttendanceRecord record = new AttendanceRecord(
+                    UUID.randomUUID().toString(),
+                    employeeId,
+                    date,
+                    status,
+                    recordedByUserId,
+                    notes);
 
-        records.put(record.getRecordId(), record);
-        recordKeys.put(key, record.getRecordId());
+            records.put(record.getRecordId(), record);
+            recordKeys.put(key, record.getRecordId());
 
-        return record;
+            return record;
+        });
     }
 
-    public synchronized AttendanceRecord updateAttendance(
+    public AttendanceRecord updateAttendance(
             String employeeId,
             LocalDate date,
             AttendanceStatus newStatus,
             String recordedByUserId,
             String notes) {
-        String key = createKey(employeeId, date);
-        String existingRecordId = recordKeys.get(key);
+        return applicationLock.write(() -> {
+            String key = createKey(employeeId, date);
+            String existingRecordId = recordKeys.get(key);
 
-        if (existingRecordId == null) {
-            throw new IllegalArgumentException(
-                    "Attendance record not found");
-        }
+            if (existingRecordId == null) {
+                throw new IllegalArgumentException(
+                        "Attendance record not found");
+            }
 
-        AttendanceRecord updated = new AttendanceRecord(
-                existingRecordId,
-                employeeId,
-                date,
-                newStatus,
-                recordedByUserId,
-                notes);
+            AttendanceRecord updated = new AttendanceRecord(
+                    existingRecordId,
+                    employeeId,
+                    date,
+                    newStatus,
+                    recordedByUserId,
+                    notes);
 
-        records.put(existingRecordId, updated);
+            records.put(existingRecordId, updated);
 
-        return updated;
+            return updated;
+        });
     }
 
-    public synchronized AttendanceRecord findAttendance(
+    public AttendanceRecord findAttendance(
             String employeeId,
             LocalDate date) {
-        String key = createKey(employeeId, date);
-        String recordId = recordKeys.get(key);
+        return applicationLock.read(() -> {
+            String key = createKey(employeeId, date);
+            String recordId = recordKeys.get(key);
 
-        return recordId == null ? null : records.get(recordId);
+            return recordId == null ? null : records.get(recordId);
+        });
     }
 
-    public synchronized List<AttendanceRecord> getAllRecords() {
-        return records.values().stream()
-                .sorted(Comparator.comparing(
-                        AttendanceRecord::getAttendanceDate))
-                .toList();
+    public List<AttendanceRecord> getAllRecords() {
+        return applicationLock.read(() ->
+                records.values().stream()
+                        .sorted(Comparator.comparing(
+                                AttendanceRecord::getAttendanceDate))
+                        .toList());
     }
 
-    public synchronized List<AttendanceRecord> getEmployeeRecords(
+    public List<AttendanceRecord> getEmployeeRecords(
             String employeeId,
             LocalDate startDate,
             LocalDate endDate) {
-        requireText(employeeId, "Employee ID");
-        validateDateRange(startDate, endDate);
+        return applicationLock.read(() -> {
+            requireText(employeeId, "Employee ID");
+            validateDateRange(startDate, endDate);
 
-        String id = employeeId.trim();
+            String id = employeeId.trim();
 
-        return records.values().stream()
-                .filter(record -> record.getEmployeeId().equals(id))
-                .filter(record -> !record.getAttendanceDate().isBefore(startDate)
-                        && !record.getAttendanceDate().isAfter(endDate))
-                .sorted(Comparator.comparing(
-                        AttendanceRecord::getAttendanceDate))
-                .toList();
+            return records.values().stream()
+                    .filter(record -> record.getEmployeeId().equals(id))
+                    .filter(record ->
+                            !record.getAttendanceDate().isBefore(startDate)
+                                    && !record.getAttendanceDate().isAfter(endDate))
+                    .sorted(Comparator.comparing(
+                            AttendanceRecord::getAttendanceDate))
+                    .toList();
+        });
     }
 
-    public synchronized double calculateAttendanceScore(
+    public double calculateAttendanceScore(
             String employeeId,
             LocalDate startDate,
             LocalDate endDate) {
-        List<AttendanceRecord> employeeRecords = getEmployeeRecords(employeeId, startDate, endDate);
+        return applicationLock.read(() -> {
+            List<AttendanceRecord> employeeRecords =
+                    getEmployeeRecords(employeeId, startDate, endDate);
 
-        int totalCredit = 0;
-        int eligibleDays = 0;
+            int totalCredit = 0;
+            int eligibleDays = 0;
 
-        for (AttendanceRecord record : employeeRecords) {
-            AttendanceStatus status = record.getStatus();
+            for (AttendanceRecord record : employeeRecords) {
+                AttendanceStatus status = record.getStatus();
 
-            if (!status.countsTowardScore()) {
-                continue;
+                if (!status.countsTowardScore()) {
+                    continue;
+                }
+
+                totalCredit += status.getAttendanceCredit();
+                eligibleDays++;
             }
 
-            totalCredit += status.getAttendanceCredit();
-            eligibleDays++;
-        }
+            if (eligibleDays == 0) {
+                throw new IllegalStateException(
+                        "Cannot calculate attendance score: "
+                                + "no eligible attendance records");
+            }
 
-        if (eligibleDays == 0) {
-            throw new IllegalStateException(
-                    "Cannot calculate attendance score: "
-                            + "no eligible attendance records");
-        }
-
-        return (double) totalCredit / eligibleDays;
+            return (double) totalCredit / eligibleDays;
+        });
     }
 
-    public synchronized int getRecordCount() {
-        return records.size();
+    public int getRecordCount() {
+        return applicationLock.read(records::size);
     }
 
-    // RESTORE: Load persisted attendance during application startup.
-    public synchronized void restoreAttendance(
+    // ---------- Restore persisted attendance ----------
+
+    public void restoreAttendance(
             Collection<AttendanceRecord> restoredRecords) {
-        Objects.requireNonNull(
-                restoredRecords,
-                "Restored attendance records cannot be null.");
-
-        if (!records.isEmpty() || !recordKeys.isEmpty()) {
-            throw new IllegalStateException(
-                    "Attendance can only be restored into an empty service.");
-        }
-
-        Map<String, AttendanceRecord> recordSnapshot = new HashMap<>();
-        Map<String, String> keySnapshot = new HashMap<>();
-
-        for (AttendanceRecord record : restoredRecords) {
+        applicationLock.write(() -> {
             Objects.requireNonNull(
-                    record,
-                    "Restored attendance cannot contain null records.");
+                    restoredRecords,
+                    "Restored attendance records cannot be null.");
 
-            String recordId = record.getRecordId();
-
-            String attendanceKey = record.getEmployeeId() + "|" + record.getAttendanceDate();
-
-            if (recordSnapshot.putIfAbsent(recordId, record) != null) {
-                throw new IllegalArgumentException(
-                        "Duplicate attendance record ID: " + recordId);
+            if (!records.isEmpty() || !recordKeys.isEmpty()) {
+                throw new IllegalStateException(
+                        "Attendance can only be restored into an empty service.");
             }
 
-            if (keySnapshot.putIfAbsent(attendanceKey, recordId) != null) {
-                throw new IllegalArgumentException(
-                        "Duplicate attendance for employee/date: "
-                                + attendanceKey);
-            }
-        }
+            Map<String, AttendanceRecord> recordSnapshot =
+                    new HashMap<>();
 
-        // Commit only after all records have passed validation.
-        records.putAll(recordSnapshot);
-        recordKeys.putAll(keySnapshot);
+            Map<String, String> keySnapshot = new HashMap<>();
+
+            for (AttendanceRecord record : restoredRecords) {
+                Objects.requireNonNull(
+                        record,
+                        "Restored attendance cannot contain null records.");
+
+                String recordId = record.getRecordId();
+
+                String attendanceKey =
+                        createKey(record.getEmployeeId(),
+                                record.getAttendanceDate());
+
+                if (recordSnapshot.putIfAbsent(
+                        recordId, record) != null) {
+                    throw new IllegalArgumentException(
+                            "Duplicate attendance record ID: " + recordId);
+                }
+
+                if (keySnapshot.putIfAbsent(
+                        attendanceKey, recordId) != null) {
+                    throw new IllegalArgumentException(
+                            "Duplicate attendance for employee/date: "
+                                    + attendanceKey);
+                }
+            }
+
+            // Commit only after all records have passed validation.
+            records.putAll(recordSnapshot);
+            recordKeys.putAll(keySnapshot);
+        });
     }
+
+    // ---------- Private validation helpers ----------
 
     private String createKey(String employeeId, LocalDate date) {
         requireText(employeeId, "Employee ID");

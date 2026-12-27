@@ -1,5 +1,7 @@
+
 package com.wms.service;
 
+import com.wms.concurrent.ApplicationLock;
 import com.wms.model.points.Penalty;
 import com.wms.model.points.PointsTransaction;
 import com.wms.model.points.PointsTransactionStatus;
@@ -10,91 +12,218 @@ import com.wms.model.user.WarehouseStaff;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.UUID;
-import java.util.Collection;
 
 public class PointsService {
 
     private final UserService userService;
+    private final ApplicationLock applicationLock;
 
-    private final Map<String, PointsTransaction> transactions = new HashMap<>();
+    private final Map<String, PointsTransaction> transactions =
+            new HashMap<>();
 
-    private final Map<String, Integer> employeeBalances = new HashMap<>();
+    private final Map<String, Integer> employeeBalances =
+            new HashMap<>();
 
+    /**
+     * Compatibility constructor for standalone usage and existing tests.
+     *
+     * Production application code should inject the shared ApplicationLock.
+     */
     public PointsService(UserService userService) {
-        if (userService == null) {
-            throw new IllegalArgumentException(
-                    "User service cannot be null");
-        }
-
-        this.userService = userService;
+        this(userService, new ApplicationLock());
     }
 
-    public synchronized void restoreTransactions(
+    public PointsService(
+            UserService userService,
+            ApplicationLock applicationLock) {
+        this.userService = Objects.requireNonNull(
+                userService,
+                "User service cannot be null");
+
+        this.applicationLock = Objects.requireNonNull(
+                applicationLock,
+                "Application lock cannot be null");
+    }
+
+    // ---------- Restore persisted transactions ----------
+
+    public void restoreTransactions(
             Collection<PointsTransaction> restoredTransactions) {
-        if (restoredTransactions == null) {
-            throw new IllegalArgumentException(
-                    "Restored transactions cannot be null");
-        }
-
-        if (!transactions.isEmpty() || !employeeBalances.isEmpty()) {
-            throw new IllegalStateException(
-                    "Transactions can only be restored into an empty service");
-        }
-
-        Map<String, PointsTransaction> restoredMap = new HashMap<>();
-
-        // Validate and index all transactions first.
-        for (PointsTransaction transaction : restoredTransactions) {
-            if (transaction == null) {
+        applicationLock.write(() -> {
+            if (restoredTransactions == null) {
                 throw new IllegalArgumentException(
-                        "Restored transaction cannot be null");
+                        "Restored transactions cannot be null");
             }
 
-            String transactionId = transaction.getTransactionId();
-
-            if (restoredMap.putIfAbsent(transactionId, transaction) != null) {
-                throw new IllegalArgumentException(
-                        "Duplicate transaction ID: " + transactionId);
+            if (!transactions.isEmpty() || !employeeBalances.isEmpty()) {
+                throw new IllegalStateException(
+                        "Transactions can only be restored into an empty service");
             }
 
-            // Validate that the employee exists and is warehouse staff.
-            // Do not require active status: historical records must survive
-            // employee deactivation.
-            validateEmployeeExists(transaction.getEmployeeId());
+            Map<String, PointsTransaction> restoredMap =
+                    new HashMap<>();
 
-            if (!(transaction instanceof Reward)
-                    && !(transaction instanceof Penalty)) {
-                throw new IllegalArgumentException(
-                        "Unsupported points transaction type: "
-                                + transaction.getType());
+            // Validate and index all transactions first.
+            for (PointsTransaction transaction : restoredTransactions) {
+                if (transaction == null) {
+                    throw new IllegalArgumentException(
+                            "Restored transaction cannot be null");
+                }
+
+                String transactionId = transaction.getTransactionId();
+
+                if (restoredMap.putIfAbsent(
+                        transactionId, transaction) != null) {
+                    throw new IllegalArgumentException(
+                            "Duplicate transaction ID: " + transactionId);
+                }
+
+                // Historical records remain valid after employee deactivation.
+                validateEmployeeExists(transaction.getEmployeeId());
+
+                if (!(transaction instanceof Reward)
+                        && !(transaction instanceof Penalty)) {
+                    throw new IllegalArgumentException(
+                            "Unsupported points transaction type: "
+                                    + transaction.getType());
+                }
             }
-        }
 
-        // Reconstruct balances from approved transactions only.
-        Map<String, Integer> restoredBalances = new HashMap<>();
+            // Reconstruct balances from approved transactions only.
+            Map<String, Integer> restoredBalances = new HashMap<>();
 
-        List<PointsTransaction> approvedTransactions = restoredMap.values().stream()
-                .filter(transaction -> transaction.getStatus() == PointsTransactionStatus.APPROVED)
-                .sorted(
-                        Comparator
-                                .comparing(
-                                        PointsTransaction::getReviewedAt)
-                                .thenComparing(
-                                        PointsTransaction::getTransactionId))
-                .toList();
+            List<PointsTransaction> approvedTransactions =
+                    restoredMap.values().stream()
+                            .filter(transaction ->
+                                    transaction.getStatus()
+                                            == PointsTransactionStatus.APPROVED)
+                            .sorted(
+                                    Comparator
+                                            .comparing(
+                                                    PointsTransaction::getReviewedAt)
+                                            .thenComparing(
+                                                    PointsTransaction::getTransactionId))
+                            .toList();
 
-        for (PointsTransaction transaction : approvedTransactions) {
-            String employeeId = transaction.getEmployeeId();
+            for (PointsTransaction transaction : approvedTransactions) {
+                String employeeId = transaction.getEmployeeId();
 
-            int currentBalance = restoredBalances.getOrDefault(
-                    employeeId,
-                    0);
+                int currentBalance = restoredBalances.getOrDefault(
+                        employeeId, 0);
+
+                int newBalance;
+
+                if (transaction instanceof Reward) {
+                    newBalance = Math.addExact(
+                            currentBalance,
+                            transaction.getPoints());
+                } else {
+                    newBalance = currentBalance - transaction.getPoints();
+
+                    if (newBalance < 0) {
+                        throw new IllegalArgumentException(
+                                "Approved penalty creates a negative balance "
+                                        + "for employee: " + employeeId);
+                    }
+                }
+
+                restoredBalances.put(employeeId, newBalance);
+            }
+
+            // Commit only after every validation and calculation succeeds.
+            transactions.putAll(restoredMap);
+            employeeBalances.putAll(restoredBalances);
+        });
+    }
+
+    // ---------- Create reward proposal ----------
+
+    public Reward createReward(
+            String employeeId,
+            int points,
+            String reason,
+            String managerId) {
+        return applicationLock.write(() -> {
+            WarehouseStaff employee = validateEmployee(employeeId);
+            WarehouseManager manager = validateManager(managerId);
+
+            validatePoints(points);
+            validateReason(reason);
+
+            Reward reward = new Reward(
+                    UUID.randomUUID().toString(),
+                    employee.getId(),
+                    points,
+                    reason,
+                    manager.getId(),
+                    Instant.now(),
+                    PointsTransactionStatus.PENDING_APPROVAL,
+                    null,
+                    null,
+                    "");
+
+            transactions.put(reward.getTransactionId(), reward);
+
+            return reward;
+        });
+    }
+
+    // ---------- Create penalty proposal ----------
+
+    public Penalty createPenalty(
+            String employeeId,
+            int points,
+            String reason,
+            String managerId) {
+        return applicationLock.write(() -> {
+            WarehouseStaff employee = validateEmployee(employeeId);
+            WarehouseManager manager = validateManager(managerId);
+
+            validatePoints(points);
+            validateReason(reason);
+
+            Penalty penalty = new Penalty(
+                    UUID.randomUUID().toString(),
+                    employee.getId(),
+                    points,
+                    reason,
+                    manager.getId(),
+                    Instant.now(),
+                    PointsTransactionStatus.PENDING_APPROVAL,
+                    null,
+                    null,
+                    "");
+
+            transactions.put(penalty.getTransactionId(), penalty);
+
+            return penalty;
+        });
+    }
+
+    // ---------- Approve transaction ----------
+
+    public PointsTransaction approveTransaction(
+            String transactionId,
+            String managerId,
+            String comment) {
+        return applicationLock.write(() -> {
+            WarehouseManager manager = validateManager(managerId);
+
+            PointsTransaction transaction =
+                    findRequiredTransaction(transactionId);
+
+            ensurePending(transaction);
+
+            int currentBalance = getBalanceInternal(
+                    transaction.getEmployeeId());
 
             int newBalance;
 
@@ -102,208 +231,131 @@ public class PointsService {
                 newBalance = Math.addExact(
                         currentBalance,
                         transaction.getPoints());
-            } else {
+            } else if (transaction instanceof Penalty) {
                 newBalance = currentBalance - transaction.getPoints();
 
                 if (newBalance < 0) {
-                    throw new IllegalArgumentException(
-                            "Approved penalty creates a negative balance "
-                                    + "for employee: " + employeeId);
+                    throw new IllegalStateException(
+                            "Penalty exceeds employee's available points");
                 }
-            }
-
-            restoredBalances.put(employeeId, newBalance);
-        }
-
-        // Commit only after every validation and balance calculation succeeds.
-        transactions.putAll(restoredMap);
-        employeeBalances.putAll(restoredBalances);
-    }
-
-    // CREATE: Reward proposal
-    public synchronized Reward createReward(
-            String employeeId,
-            int points,
-            String reason,
-            String managerId) {
-        WarehouseStaff employee = validateEmployee(employeeId);
-        WarehouseManager manager = validateManager(managerId);
-
-        validatePoints(points);
-        validateReason(reason);
-
-        Reward reward = new Reward(
-                UUID.randomUUID().toString(),
-                employee.getId(),
-                points,
-                reason,
-                manager.getId(),
-                Instant.now(),
-                PointsTransactionStatus.PENDING_APPROVAL,
-                null,
-                null,
-                "");
-
-        transactions.put(reward.getTransactionId(), reward);
-
-        return reward;
-    }
-
-    // CREATE: Penalty proposal
-    public synchronized Penalty createPenalty(
-            String employeeId,
-            int points,
-            String reason,
-            String managerId) {
-        WarehouseStaff employee = validateEmployee(employeeId);
-        WarehouseManager manager = validateManager(managerId);
-
-        validatePoints(points);
-        validateReason(reason);
-
-        Penalty penalty = new Penalty(
-                UUID.randomUUID().toString(),
-                employee.getId(),
-                points,
-                reason,
-                manager.getId(),
-                Instant.now(),
-                PointsTransactionStatus.PENDING_APPROVAL,
-                null,
-                null,
-                "");
-
-        transactions.put(penalty.getTransactionId(), penalty);
-
-        return penalty;
-    }
-
-    // APPROVE: Apply balance change exactly once
-    public synchronized PointsTransaction approveTransaction(
-            String transactionId,
-            String managerId,
-            String comment) {
-        WarehouseManager manager = validateManager(managerId);
-
-        PointsTransaction transaction = findRequiredTransaction(transactionId);
-
-        ensurePending(transaction);
-
-        int currentBalance = getBalanceInternal(
-                transaction.getEmployeeId());
-
-        int newBalance;
-
-        if (transaction instanceof Reward) {
-            newBalance = Math.addExact(
-                    currentBalance,
-                    transaction.getPoints());
-        } else if (transaction instanceof Penalty) {
-            newBalance = currentBalance - transaction.getPoints();
-
-            if (newBalance < 0) {
+            } else {
                 throw new IllegalStateException(
-                        "Penalty exceeds employee's available points");
+                        "Unsupported points transaction type");
             }
-        } else {
-            throw new IllegalStateException(
-                    "Unsupported points transaction type");
-        }
 
-        PointsTransaction approved = transaction.withReview(
-                PointsTransactionStatus.APPROVED,
-                manager.getId(),
-                comment,
-                Instant.now());
+            PointsTransaction approved = transaction.withReview(
+                    PointsTransactionStatus.APPROVED,
+                    manager.getId(),
+                    comment,
+                    Instant.now());
 
-        // Both changes happen only after validation succeeds.
-        transactions.put(approved.getTransactionId(), approved);
-        employeeBalances.put(
-                transaction.getEmployeeId(),
-                newBalance);
+            // Both changes happen only after validation succeeds.
+            transactions.put(approved.getTransactionId(), approved);
 
-        return approved;
+            employeeBalances.put(
+                    transaction.getEmployeeId(),
+                    newBalance);
+
+            return approved;
+        });
     }
 
-    // REJECT: Preserve balance
-    public synchronized PointsTransaction rejectTransaction(
+    // ---------- Reject transaction ----------
+
+    public PointsTransaction rejectTransaction(
             String transactionId,
             String managerId,
             String reason) {
-        WarehouseManager manager = validateManager(managerId);
+        return applicationLock.write(() -> {
+            WarehouseManager manager = validateManager(managerId);
 
-        if (reason == null || reason.isBlank()) {
-            throw new IllegalArgumentException(
-                    "A rejection reason is required");
-        }
+            if (reason == null || reason.isBlank()) {
+                throw new IllegalArgumentException(
+                        "A rejection reason is required");
+            }
 
-        PointsTransaction transaction = findRequiredTransaction(transactionId);
+            PointsTransaction transaction =
+                    findRequiredTransaction(transactionId);
 
-        ensurePending(transaction);
+            ensurePending(transaction);
 
-        PointsTransaction rejected = transaction.withReview(
-                PointsTransactionStatus.REJECTED,
-                manager.getId(),
-                reason,
-                Instant.now());
+            PointsTransaction rejected = transaction.withReview(
+                    PointsTransactionStatus.REJECTED,
+                    manager.getId(),
+                    reason,
+                    Instant.now());
 
-        transactions.put(rejected.getTransactionId(), rejected);
+            transactions.put(rejected.getTransactionId(), rejected);
 
-        return rejected;
+            return rejected;
+        });
     }
 
-    // READ: Employee balance
-    public synchronized int getEmployeeBalance(String employeeId) {
-        validateEmployeeExists(employeeId);
+    // ---------- Read employee balance ----------
 
-        return getBalanceInternal(employeeId.trim());
+    public int getEmployeeBalance(String employeeId) {
+        return applicationLock.read(() -> {
+            validateEmployeeExists(employeeId);
+
+            return getBalanceInternal(employeeId.trim());
+        });
     }
 
-    // READ: Find transaction
-    public synchronized PointsTransaction findTransaction(
-            String transactionId) {
-        if (transactionId == null || transactionId.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Transaction ID cannot be empty");
-        }
+    // ---------- Find transaction ----------
 
-        return transactions.get(transactionId.trim());
+    public PointsTransaction findTransaction(String transactionId) {
+        return applicationLock.read(() -> {
+            if (transactionId == null || transactionId.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Transaction ID cannot be empty");
+            }
+
+            return transactions.get(transactionId.trim());
+        });
     }
 
-    // READ: All transactions
-    public synchronized List<PointsTransaction> getAllTransactions() {
-        return transactions.values().stream()
-                .sorted(Comparator.comparing(
-                        PointsTransaction::getCreatedAt))
-                .toList();
+    // ---------- Transaction history ----------
+
+    public List<PointsTransaction> getAllTransactions() {
+        return applicationLock.read(() ->
+                transactions.values().stream()
+                        .sorted(Comparator.comparing(
+                                PointsTransaction::getCreatedAt))
+                        .toList());
     }
 
-    // READ: Employee transaction history
-    public synchronized List<PointsTransaction> getEmployeeTransactions(
+    public List<PointsTransaction> getEmployeeTransactions(
             String employeeId) {
-        validateEmployeeExists(employeeId);
+        return applicationLock.read(() -> {
+            validateEmployeeExists(employeeId);
 
-        String id = employeeId.trim();
+            String id = employeeId.trim();
 
-        return transactions.values().stream()
-                .filter(transaction -> transaction.getEmployeeId().equals(id))
-                .sorted(Comparator.comparing(
-                        PointsTransaction::getCreatedAt))
-                .toList();
+            return transactions.values().stream()
+                    .filter(transaction ->
+                            transaction.getEmployeeId().equals(id))
+                    .sorted(Comparator.comparing(
+                            PointsTransaction::getCreatedAt))
+                    .toList();
+        });
     }
 
-    // READ: Pending approval transactions
-    public synchronized List<PointsTransaction> getPendingTransactions() {
-        return transactions.values().stream()
-                .filter(transaction -> transaction.getStatus() == PointsTransactionStatus.PENDING_APPROVAL)
-                .sorted(Comparator.comparing(
-                        PointsTransaction::getCreatedAt))
-                .toList();
+    public List<PointsTransaction> getPendingTransactions() {
+        return applicationLock.read(() ->
+                transactions.values().stream()
+                        .filter(transaction ->
+                                transaction.getStatus()
+                                        == PointsTransactionStatus.PENDING_APPROVAL)
+                        .sorted(Comparator.comparing(
+                                PointsTransaction::getCreatedAt))
+                        .toList());
     }
 
-    public synchronized int getTransactionCount() {
-        return transactions.size();
+    public int getTransactionCount() {
+        return applicationLock.read(transactions::size);
     }
+
+    // ---------- Private validation helpers ----------
 
     private WarehouseStaff validateEmployee(String employeeId) {
         User user = validateEmployeeExists(employeeId);
@@ -357,7 +409,8 @@ public class PointsService {
                     "Transaction ID cannot be empty");
         }
 
-        PointsTransaction transaction = transactions.get(transactionId.trim());
+        PointsTransaction transaction =
+                transactions.get(transactionId.trim());
 
         if (transaction == null) {
             throw new NoSuchElementException(
@@ -368,7 +421,8 @@ public class PointsService {
     }
 
     private void ensurePending(PointsTransaction transaction) {
-        if (transaction.getStatus() != PointsTransactionStatus.PENDING_APPROVAL) {
+        if (transaction.getStatus()
+                != PointsTransactionStatus.PENDING_APPROVAL) {
             throw new IllegalStateException(
                     "Only pending transactions can be reviewed");
         }

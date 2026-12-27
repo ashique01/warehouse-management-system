@@ -1,6 +1,8 @@
+
 package com.wms.persistence;
 
 import com.wms.ApplicationContext;
+import com.wms.concurrent.ApplicationLock;
 import com.wms.model.attendance.AttendanceRecord;
 import com.wms.model.evaluation.Evaluation;
 import com.wms.model.inventory.Product;
@@ -27,6 +29,7 @@ public final class PersistenceCoordinator {
 
     private final ApplicationContext applicationContext;
     private final SnapshotManager snapshotManager;
+    private final ApplicationLock applicationLock;
 
     public PersistenceCoordinator(ApplicationContext applicationContext)
             throws IOException {
@@ -36,6 +39,8 @@ public final class PersistenceCoordinator {
                 "Application context cannot be null."
         );
 
+        this.applicationLock = applicationContext.getApplicationLock();
+
         this.snapshotManager = new SnapshotManager(
                 applicationContext.getDataDirectory()
         );
@@ -44,53 +49,58 @@ public final class PersistenceCoordinator {
     /**
      * Saves the current application state as a new validated snapshot.
      *
+     * All module data is captured under one shared read lock.
+     * File writing and snapshot validation happen after releasing it.
+     *
      * @return the published snapshot directory
      * @throws IOException if persistence or publication fails
      */
     public synchronized Path save() throws IOException {
 
         /*
-         * Capture each service's current state before writing.
-         * List.copyOf also ensures the coordinator owns immutable
-         * collection snapshots rather than mutable service collections.
+         * Capture all module data within one read-lock operation.
+         *
+         * This prevents concurrent service mutations from producing
+         * a snapshot containing inconsistent cross-module state.
          */
-        List<User> users = List.copyOf(
-                applicationContext.getUserService().getAllUsers()
+        SnapshotData snapshot = applicationLock.read(() ->
+                new SnapshotData(
+                        List.copyOf(
+                                applicationContext.getUserService()
+                                        .getAllUsers()
+                        ),
+                        List.copyOf(
+                                applicationContext.getInventoryService()
+                                        .getAllProducts()
+                        ),
+                        List.copyOf(
+                                applicationContext.getInventoryService()
+                                        .getAllTransactions()
+                        ),
+                        List.copyOf(
+                                applicationContext.getAttendanceService()
+                                        .getAllRecords()
+                        ),
+                        List.copyOf(
+                                applicationContext.getEvaluationService()
+                                        .getAllEvaluations()
+                        ),
+                        List.copyOf(
+                                applicationContext.getPointsService()
+                                        .getAllTransactions()
+                        )
+                )
         );
 
-        List<Product> products = List.copyOf(
-                applicationContext.getInventoryService().getAllProducts()
-        );
-
-        List<StockTransaction> stockTransactions = List.copyOf(
-                applicationContext.getInventoryService().getAllTransactions()
-        );
-
-        List<AttendanceRecord> attendanceRecords = List.copyOf(
-                applicationContext.getAttendanceService().getAllRecords()
-        );
-
-        List<Evaluation> evaluations = List.copyOf(
-                applicationContext.getEvaluationService().getAllEvaluations()
-        );
-
-        List<PointsTransaction> pointsTransactions = List.copyOf(
-                applicationContext.getPointsService().getAllTransactions()
-        );
-
+        /*
+         * The shared read lock has now been released.
+         * Normal application operations can continue during disk I/O.
+         */
         Path snapshotDirectory =
                 snapshotManager.createSnapshotDirectory();
 
         try {
-            writeSnapshot(
-                    snapshotDirectory,
-                    users,
-                    products,
-                    stockTransactions,
-                    attendanceRecords,
-                    evaluations,
-                    pointsTransactions
-            );
+            writeSnapshot(snapshotDirectory, snapshot);
 
             /*
              * Reconstructing the application validates CSV parsing,
@@ -119,32 +129,29 @@ public final class PersistenceCoordinator {
 
     private void writeSnapshot(
             Path snapshotDirectory,
-            List<User> users,
-            List<Product> products,
-            List<StockTransaction> stockTransactions,
-            List<AttendanceRecord> attendanceRecords,
-            List<Evaluation> evaluations,
-            List<PointsTransaction> pointsTransactions
+            SnapshotData snapshot
     ) throws IOException {
 
         FileManager fileManager =
                 new FileManager(snapshotDirectory);
 
-        new UserRepository(fileManager).saveAll(users);
+        new UserRepository(fileManager)
+                .saveAll(snapshot.users());
 
-        new ProductRepository(fileManager).saveAll(products);
+        new ProductRepository(fileManager)
+                .saveAll(snapshot.products());
 
         new StockTransactionRepository(fileManager)
-                .saveAll(stockTransactions);
+                .saveAll(snapshot.stockTransactions());
 
         new AttendanceRepository(fileManager)
-                .saveAll(attendanceRecords);
+                .saveAll(snapshot.attendanceRecords());
 
         new EvaluationRepository(fileManager)
-                .saveAll(evaluations);
+                .saveAll(snapshot.evaluations());
 
         new PointsRepository(fileManager)
-                .saveAll(pointsTransactions);
+                .saveAll(snapshot.pointsTransactions());
     }
 
     private void deleteSnapshotDirectory(Path directory)
@@ -163,5 +170,18 @@ public final class PersistenceCoordinator {
                 Files.deleteIfExists(path);
             }
         }
+    }
+
+    /**
+     * Immutable collection snapshot captured under the shared lock.
+     */
+    private record SnapshotData(
+            List<User> users,
+            List<Product> products,
+            List<StockTransaction> stockTransactions,
+            List<AttendanceRecord> attendanceRecords,
+            List<Evaluation> evaluations,
+            List<PointsTransaction> pointsTransactions
+    ) {
     }
 }

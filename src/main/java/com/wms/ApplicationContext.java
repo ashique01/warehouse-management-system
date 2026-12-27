@@ -1,6 +1,8 @@
 
 package com.wms;
 
+import com.wms.concurrent.ApplicationLock;
+
 import com.wms.model.attendance.AttendanceRecord;
 import com.wms.model.evaluation.Evaluation;
 import com.wms.model.points.PointsTransaction;
@@ -41,13 +43,13 @@ import java.util.Objects;
  */
 public final class ApplicationContext {
 
-
         private final UserService userService;
         private final InventoryService inventoryService;
         private final AttendanceService attendanceService;
         private final EvaluationService evaluationService;
         private final PointsService pointsService;
         private final Path dataDirectory;
+        private final ApplicationLock applicationLock;
 
         /**
          * Starts the application using the default ./data directory.
@@ -138,14 +140,26 @@ public final class ApplicationContext {
                 /*
                  * Phase 3: Restore into newly created services.
                  */
-                UserService restoredUserService = new UserService();
-                InventoryService restoredInventoryService = new InventoryService();
+                /*
+                 * Phase 3: Restore into newly created services.
+                 *
+                 * All services share one application-wide synchronization lock.
+                 */
+                ApplicationLock sharedLock = new ApplicationLock();
 
-                AttendanceService restoredAttendanceService = new AttendanceService();
+                UserService restoredUserService = new UserService(sharedLock);
 
-                EvaluationService restoredEvaluationService = new EvaluationService(restoredAttendanceService);
+                InventoryService restoredInventoryService = new InventoryService(sharedLock);
 
-                PointsService restoredPointsService = new PointsService(restoredUserService);
+                AttendanceService restoredAttendanceService = new AttendanceService(sharedLock);
+
+                EvaluationService restoredEvaluationService = new EvaluationService(
+                                restoredAttendanceService,
+                                sharedLock);
+
+                PointsService restoredPointsService = new PointsService(
+                                restoredUserService,
+                                sharedLock);
 
                 restoredUserService.restoreUsers(users);
 
@@ -166,7 +180,12 @@ public final class ApplicationContext {
                  * Phase 4: Publish initialized application state.
                  * No context is available to callers before this point.
                  */
+                /*
+                 * Phase 4: Publish initialized application state.
+                 * No context is available to callers before this point.
+                 */
                 this.dataDirectory = rootDirectory;
+                this.applicationLock = sharedLock;
 
                 this.userService = restoredUserService;
                 this.inventoryService = restoredInventoryService;
@@ -380,5 +399,9 @@ public final class ApplicationContext {
 
         public PointsService getPointsService() {
                 return pointsService;
+        }
+
+        public ApplicationLock getApplicationLock() {
+                return applicationLock;
         }
 }

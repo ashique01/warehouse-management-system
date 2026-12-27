@@ -1,6 +1,14 @@
 
 package com.wms;
 
+import com.wms.concurrent.ApplicationLock;
+
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import com.wms.persistence.FileManager;
 import com.wms.persistence.SnapshotManager;
 import com.wms.model.user.Admin;
@@ -383,6 +391,77 @@ class ApplicationContextTest {
         assertThrows(
                 IllegalStateException.class,
                 snapshotManager::getCurrentSnapshot);
+    }
+
+    @Test
+    void shouldShareApplicationLockAcrossAllServices() throws Exception {
+        ApplicationContext context = new ApplicationContext(tempDir);
+
+        ApplicationLock lock = context.getApplicationLock();
+
+        CountDownLatch started = new CountDownLatch(5);
+        CountDownLatch completed = new CountDownLatch(5);
+
+        ExecutorService executor = Executors.newFixedThreadPool(5);
+        List<Future<?>> futures = new ArrayList<>();
+
+        List<Runnable> serviceReads = List.of(
+                () -> context.getUserService().getUserCount(),
+                () -> context.getInventoryService().getProductCount(),
+                () -> context.getAttendanceService().getRecordCount(),
+                () -> context.getEvaluationService().getEvaluationCount(),
+                () -> context.getPointsService().getTransactionCount());
+
+        try {
+            lock.write(() -> {
+                for (Runnable serviceRead : serviceReads) {
+                    futures.add(executor.submit(() -> {
+                        started.countDown();
+
+                        serviceRead.run();
+
+                        completed.countDown();
+                    }));
+                }
+
+                // Ensure all five threads have started.
+                assertTrue(
+                        await(started, 3, TimeUnit.SECONDS),
+                        "All service reader threads should start");
+
+                // None should finish while the shared write lock is held.
+                assertFalse(
+                        await(completed, 150, TimeUnit.MILLISECONDS),
+                        "Service reads should block while the shared write lock is held");
+
+                return null;
+            });
+
+            // Once the write lock is released, all five reads should complete.
+            assertTrue(
+                    await(completed, 3, TimeUnit.SECONDS),
+                    "All service reads should complete after releasing the lock");
+
+            for (Future<?> future : futures) {
+                future.get(3, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private boolean await(
+            CountDownLatch latch,
+            long timeout,
+            TimeUnit unit) {
+
+        try {
+            return latch.await(timeout, unit);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            fail("Test thread was interrupted while waiting for a latch");
+            return false;
+        }
     }
 
 }
