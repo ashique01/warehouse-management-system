@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Collection;
 
 public class UserService {
 
@@ -115,6 +116,31 @@ public class UserService {
             throw new NoSuchElementException(
                     "Cannot delete. No user found with ID: " + validatedId);
         }
+    }
+
+    // RESTORE: Load persisted users during application startup.
+    public synchronized void restoreUsers(Collection<User> restoredUsers) {
+        Objects.requireNonNull(restoredUsers, "Restored users cannot be null.");
+
+        if (!users.isEmpty()) {
+            throw new IllegalStateException(
+                    "Users can only be restored into an empty service.");
+        }
+
+        Map<String, User> restored = new HashMap<>();
+
+        for (User user : restoredUsers) {
+            Objects.requireNonNull(user, "Restored user cannot be null.");
+
+            String id = user.getId();
+
+            if (restored.putIfAbsent(id, user) != null) {
+                throw new IllegalArgumentException(
+                        "Duplicate user ID in restored data: " + id);
+            }
+        }
+
+        users.putAll(restored);
     }
 
     public int getUserCount() {

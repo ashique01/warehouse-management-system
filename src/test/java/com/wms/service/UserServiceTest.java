@@ -159,4 +159,58 @@ class UserServiceTest {
                 assertEquals(original.getName(), unchanged.getName());
                 assertEquals(original.getEmail(), unchanged.getEmail());
         }
+
+        @Test
+        void restoreUsersShouldLoadAllUsers() {
+                UserService service = new UserService();
+
+                List<User> restoredUsers = List.of(
+                                new Admin("ADM001", "Administrator", "admin@test.com"),
+                                new WarehouseManager(
+                                                "MGR001", "Manager", "manager@test.com"),
+                                new WarehouseStaff(
+                                                "STF001", "Staff", "staff@test.com"));
+
+                service.restoreUsers(restoredUsers);
+
+                assertEquals(3, service.getUserCount());
+                assertEquals("Administrator",
+                                service.findById("ADM001").getName());
+                assertEquals("Manager",
+                                service.findById("MGR001").getName());
+                assertEquals("Staff",
+                                service.findById("STF001").getName());
+        }
+
+        @Test
+        void restoreUsersShouldRejectDuplicateIds() {
+                UserService service = new UserService();
+
+                List<User> restoredUsers = List.of(
+                                new Admin("ADM001", "Administrator", "admin@test.com"),
+                                new WarehouseStaff(
+                                                "ADM001", "Duplicate", "duplicate@test.com"));
+
+                assertThrows(
+                                IllegalArgumentException.class,
+                                () -> service.restoreUsers(restoredUsers));
+
+                assertEquals(0, service.getUserCount());
+        }
+
+        @Test
+        void restoreUsersShouldRejectNonEmptyService() {
+                UserService service = new UserService();
+
+                service.addUser(
+                                new Admin("ADM001", "Administrator", "admin@test.com"));
+
+                assertThrows(
+                                IllegalStateException.class,
+                                () -> service.restoreUsers(List.of(
+                                                new WarehouseStaff(
+                                                                "STF001", "Staff", "staff@test.com"))));
+
+                assertEquals(1, service.getUserCount());
+        }
 }
