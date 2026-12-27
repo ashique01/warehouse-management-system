@@ -12,6 +12,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.HashMap;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Set;
 
 public class InventoryService {
 
@@ -23,14 +27,12 @@ public class InventoryService {
     public synchronized void addProduct(Product product) {
         if (product == null) {
             throw new IllegalArgumentException(
-                    "Product cannot be null"
-            );
+                    "Product cannot be null");
         }
 
         if (products.containsKey(product.getId())) {
             throw new IllegalArgumentException(
-                    "Product already exists: " + product.getId()
-            );
+                    "Product already exists: " + product.getId());
         }
 
         products.put(product.getId(), product);
@@ -59,8 +61,7 @@ public class InventoryService {
     }
 
     public synchronized List<Product> searchProductsByCategory(
-            String category
-    ) {
+            String category) {
         requireText(category, "Category");
 
         String searchTerm = category.trim().toLowerCase();
@@ -76,13 +77,11 @@ public class InventoryService {
             String name,
             String category,
             java.math.BigDecimal unitPrice,
-            int reorderLevel
-    ) {
+            int reorderLevel) {
         Product existing = requireProduct(productId);
 
         Product updated = existing.withDetails(
-                name, category, unitPrice, reorderLevel
-        );
+                name, category, unitPrice, reorderLevel);
 
         products.put(productId.trim(), updated);
 
@@ -91,24 +90,20 @@ public class InventoryService {
 
     public synchronized void updateProductStatus(
             String productId,
-            boolean active
-    ) {
+            boolean active) {
         Product existing = requireProduct(productId);
 
         products.put(
                 productId.trim(),
-                existing.withActiveStatus(active)
-        );
+                existing.withActiveStatus(active));
     }
 
     public synchronized boolean deleteProduct(String productId) {
         Product existing = requireProduct(productId);
 
         boolean hasTransactionHistory = transactions.stream()
-                .anyMatch(transaction ->
-                        transaction.getProductId()
-                                .equals(existing.getId())
-                );
+                .anyMatch(transaction -> transaction.getProductId()
+                        .equals(existing.getId()));
 
         if (existing.getQuantity() > 0 || hasTransactionHistory) {
             return false;
@@ -129,17 +124,14 @@ public class InventoryService {
             String productId,
             int quantity,
             String performedByUserId,
-            String reference
-    ) {
+            String reference) {
         Product product = requireActiveProduct(productId);
         validateQuantity(quantity);
 
         int updatedQuantity = Math.addExact(
-                product.getQuantity(), quantity
-        );
+                product.getQuantity(), quantity);
 
-        Product updatedProduct =
-                product.withStockQuantity(updatedQuantity);
+        Product updatedProduct = product.withStockQuantity(updatedQuantity);
 
         StockReceipt receipt = new StockReceipt(
                 UUID.randomUUID().toString(),
@@ -147,8 +139,7 @@ public class InventoryService {
                 quantity,
                 Instant.now(),
                 performedByUserId,
-                reference
-        );
+                reference);
 
         // Commit state only after all validation and construction succeeds.
         products.put(product.getId(), updatedProduct);
@@ -161,22 +152,19 @@ public class InventoryService {
             String productId,
             int quantity,
             String performedByUserId,
-            String reference
-    ) {
+            String reference) {
         Product product = requireActiveProduct(productId);
         validateQuantity(quantity);
 
         if (quantity > product.getQuantity()) {
             throw new IllegalArgumentException(
                     "Insufficient stock. Available: "
-                            + product.getQuantity()
-            );
+                            + product.getQuantity());
         }
 
         int updatedQuantity = product.getQuantity() - quantity;
 
-        Product updatedProduct =
-                product.withStockQuantity(updatedQuantity);
+        Product updatedProduct = product.withStockQuantity(updatedQuantity);
 
         StockIssue issue = new StockIssue(
                 UUID.randomUUID().toString(),
@@ -184,8 +172,7 @@ public class InventoryService {
                 quantity,
                 Instant.now(),
                 performedByUserId,
-                reference
-        );
+                reference);
 
         products.put(product.getId(), updatedProduct);
         transactions.add(issue);
@@ -200,20 +187,79 @@ public class InventoryService {
     }
 
     public synchronized List<StockTransaction> getTransactionsForProduct(
-            String productId
-    ) {
+            String productId) {
         requireText(productId, "Product ID");
 
         String id = productId.trim();
 
         return transactions.stream()
-                .filter(transaction ->
-                        transaction.getProductId().equals(id))
+                .filter(transaction -> transaction.getProductId().equals(id))
                 .toList();
     }
 
     public synchronized int getTransactionCount() {
         return transactions.size();
+    }
+
+    // RESTORE: Load persisted inventory during application startup.
+    public synchronized void restoreInventory(
+            Collection<Product> restoredProducts,
+            Collection<StockTransaction> restoredTransactions) {
+        Objects.requireNonNull(
+                restoredProducts,
+                "Restored products cannot be null.");
+
+        Objects.requireNonNull(
+                restoredTransactions,
+                "Restored transactions cannot be null.");
+
+        if (!products.isEmpty() || !transactions.isEmpty()) {
+            throw new IllegalStateException(
+                    "Inventory can only be restored into an empty service.");
+        }
+
+        Map<String, Product> productSnapshot = new HashMap<>();
+
+        for (Product product : restoredProducts) {
+            Objects.requireNonNull(
+                    product,
+                    "Restored products cannot contain null.");
+
+            if (productSnapshot.putIfAbsent(
+                    product.getId(), product) != null) {
+                throw new IllegalArgumentException(
+                        "Duplicate product ID in restored data: "
+                                + product.getId());
+            }
+        }
+
+        List<StockTransaction> transactionSnapshot = new ArrayList<>();
+
+        Set<String> transactionIds = new HashSet<>();
+
+        for (StockTransaction transaction : restoredTransactions) {
+            Objects.requireNonNull(
+                    transaction,
+                    "Restored transactions cannot contain null.");
+
+            if (!productSnapshot.containsKey(transaction.getProductId())) {
+                throw new IllegalArgumentException(
+                        "Transaction references unknown product: "
+                                + transaction.getProductId());
+            }
+
+            if (!transactionIds.add(transaction.getTransactionId())) {
+                throw new IllegalArgumentException(
+                        "Duplicate transaction ID in restored data: "
+                                + transaction.getTransactionId());
+            }
+
+            transactionSnapshot.add(transaction);
+        }
+
+        // Commit only after every record has passed validation.
+        products.putAll(productSnapshot);
+        transactions.addAll(transactionSnapshot);
     }
 
     // ---------- Private validation helpers ----------
@@ -225,8 +271,7 @@ public class InventoryService {
 
         if (product == null) {
             throw new IllegalArgumentException(
-                    "Product not found: " + productId
-            );
+                    "Product not found: " + productId);
         }
 
         return product;
@@ -237,8 +282,7 @@ public class InventoryService {
 
         if (!product.isActive()) {
             throw new IllegalArgumentException(
-                    "Product is inactive: " + productId
-            );
+                    "Product is inactive: " + productId);
         }
 
         return product;
@@ -247,16 +291,14 @@ public class InventoryService {
     private void validateQuantity(int quantity) {
         if (quantity <= 0) {
             throw new IllegalArgumentException(
-                    "Quantity must be greater than zero"
-            );
+                    "Quantity must be greater than zero");
         }
     }
 
     private void requireText(String value, String fieldName) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(
-                    fieldName + " cannot be empty"
-            );
+                    fieldName + " cannot be empty");
         }
     }
 }
