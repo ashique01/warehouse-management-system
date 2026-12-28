@@ -20,6 +20,13 @@ import java.util.List;
 import java.util.stream.Stream;
 import java.time.Instant;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class PersistenceCoordinatorTest {
@@ -200,6 +207,151 @@ class PersistenceCoordinatorTest {
                 snapshotManager.getSnapshotsDirectory())) {
 
             assertEquals(1, snapshots.count());
+        }
+    }
+
+    @Test
+    void shouldIgnoreIncompleteSnapshotAndRestoreCurrentSnapshot()
+            throws IOException {
+
+        ApplicationContext context = new ApplicationContext(tempDir);
+
+        context.getUserService().addUser(
+                new Admin("ADM001", "Administrator", "admin@test.com"));
+
+        context.getInventoryService().addProduct(
+                new Product(
+                        "P001",
+                        "Keyboard",
+                        "Electronics",
+                        new BigDecimal("49.99"),
+                        20,
+                        5));
+
+        PersistenceCoordinator coordinator = new PersistenceCoordinator(context);
+
+        Path validSnapshot = coordinator.save();
+
+        SnapshotManager snapshotManager = new SnapshotManager(tempDir);
+
+        // Simulate an incomplete snapshot left by an interrupted save.
+        Path incompleteSnapshot = Files.createDirectory(
+                snapshotManager.getSnapshotsDirectory().resolve(
+                        "snapshot-" + java.util.UUID.randomUUID()));
+
+        Files.writeString(
+                incompleteSnapshot.resolve("users.csv"),
+                "INVALID,CORRUPTED,DATA");
+
+        // CURRENT must continue pointing to the valid snapshot.
+        assertEquals(
+                validSnapshot,
+                snapshotManager.getCurrentSnapshot());
+
+        // Normal application restoration must ignore the orphan directory.
+        ApplicationContext restored = new ApplicationContext(tempDir);
+
+        assertEquals(1, restored.getUserService().getUserCount());
+
+        assertEquals(
+                20,
+                restored.getInventoryService()
+                        .findProductById("P001")
+                        .getQuantity());
+
+        assertTrue(Files.isDirectory(incompleteSnapshot));
+    }
+
+    @Test
+    void shouldCaptureConsistentSnapshotDuringConcurrentModification()
+            throws Exception {
+
+        ApplicationContext context = new ApplicationContext(tempDir);
+
+        context.getUserService().addUser(
+                new Admin("ADM001", "Administrator", "admin@test.com"));
+
+        context.getInventoryService().addProduct(
+                new Product(
+                        "P001",
+                        "Keyboard",
+                        "Electronics",
+                        new BigDecimal("49.99"),
+                        20,
+                        5));
+
+        PersistenceCoordinator coordinator = new PersistenceCoordinator(context);
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        CountDownLatch saveStarted = new CountDownLatch(1);
+
+        try {
+            Future<Path> saveFuture = context.getApplicationLock().write(() -> {
+                Future<Path> future = executor.submit(() -> {
+                    saveStarted.countDown();
+                    return coordinator.save();
+                });
+
+                try {
+                    assertTrue(
+                            saveStarted.await(3, TimeUnit.SECONDS),
+                            "Save operation should start.");
+
+                    assertThrows(
+                            TimeoutException.class,
+                            () -> future.get(150, TimeUnit.MILLISECONDS),
+                            "Snapshot save must wait while a write operation is active.");
+
+                    // Both changes occur while the shared write lock is held.
+                    context.getUserService().addUser(
+                            new WarehouseManager(
+                                    "MGR001",
+                                    "Warehouse Manager",
+                                    "manager@test.com"));
+
+                    context.getInventoryService().receiveStock(
+                            "P001",
+                            10,
+                            "MGR001",
+                            "Concurrent snapshot consistency test");
+
+                } catch (Exception exception) {
+                    future.cancel(true);
+                    throw new RuntimeException(exception);
+                }
+
+                return future;
+            });
+
+            Path snapshot = saveFuture.get(10, TimeUnit.SECONDS);
+
+            ApplicationContext restored = new ApplicationContext(snapshot);
+
+            assertNotNull(restored.getUserService().findById("MGR001"));
+
+            assertEquals(
+                    30,
+                    restored.getInventoryService()
+                            .findProductById("P001")
+                            .getQuantity());
+
+            assertEquals(
+                    1,
+                    restored.getInventoryService().getTransactionCount());
+
+            assertEquals(
+                    "MGR001",
+                    restored.getInventoryService()
+                            .getAllTransactions()
+                            .get(0)
+                            .getPerformedByUserId());
+
+        } finally {
+            executor.shutdownNow();
+
+            assertTrue(
+                    executor.awaitTermination(5, TimeUnit.SECONDS),
+                    "Snapshot worker should terminate.");
         }
     }
 

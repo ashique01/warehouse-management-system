@@ -15,6 +15,13 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 
+import java.util.NoSuchElementException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class UserManagementServiceTest {
@@ -124,6 +131,105 @@ class UserManagementServiceTest {
         assertThrows(
                 java.util.NoSuchElementException.class,
                 () -> userService.findById("STF002"));
+    }
+
+    @Test
+    void shouldPreventDeletingUserWhileConcurrentStockReceiptReferencesThem()
+            throws Exception {
+
+        addProduct();
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        CountDownLatch workersReady = new CountDownLatch(2);
+        CountDownLatch startSignal = new CountDownLatch(1);
+
+        try {
+            Future<String> receiptResult = executor.submit(() -> {
+                workersReady.countDown();
+
+                if (!startSignal.await(3, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Receipt worker timed out waiting to start.");
+                }
+
+                try {
+                    inventoryService.receiveStock(
+                            "P001",
+                            5,
+                            "MGR002",
+                            "Concurrent deletion test");
+
+                    return "RECEIPT_CREATED";
+
+                } catch (NoSuchElementException exception) {
+                    return "USER_ALREADY_DELETED";
+                }
+            });
+
+            Future<String> deletionResult = executor.submit(() -> {
+                workersReady.countDown();
+
+                if (!startSignal.await(3, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Deletion worker timed out waiting to start.");
+                }
+
+                try {
+                    userManagementService.deleteUser("MGR002");
+
+                    return "USER_DELETED";
+
+                } catch (IllegalStateException exception) {
+                    return "DELETION_BLOCKED";
+                }
+            });
+
+            assertTrue(
+                    workersReady.await(3, TimeUnit.SECONDS),
+                    "Both workers should be ready before starting.");
+
+            startSignal.countDown();
+
+            String receiptOutcome = receiptResult.get(5, TimeUnit.SECONDS);
+            String deletionOutcome = deletionResult.get(5, TimeUnit.SECONDS);
+
+            if ("RECEIPT_CREATED".equals(receiptOutcome)) {
+
+                assertEquals("DELETION_BLOCKED", deletionOutcome);
+
+                assertNotNull(userService.findById("MGR002"));
+
+                assertEquals(25, inventoryService.findProductById("P001")
+                        .getQuantity());
+
+                assertEquals(1, inventoryService.getTransactionCount());
+
+                assertTrue(inventoryService.getAllTransactions().stream()
+                        .anyMatch(transaction -> transaction.getPerformedByUserId().equals("MGR002")));
+
+            } else {
+
+                assertEquals("USER_ALREADY_DELETED", receiptOutcome);
+                assertEquals("USER_DELETED", deletionOutcome);
+
+                assertThrows(
+                        NoSuchElementException.class,
+                        () -> userService.findById("MGR002"));
+
+                assertEquals(20, inventoryService.findProductById("P001")
+                        .getQuantity());
+
+                assertEquals(0, inventoryService.getTransactionCount());
+            }
+
+        } finally {
+            startSignal.countDown();
+            executor.shutdownNow();
+
+            assertTrue(
+                    executor.awaitTermination(5, TimeUnit.SECONDS),
+                    "Concurrency test workers should terminate.");
+        }
     }
 
     @Test

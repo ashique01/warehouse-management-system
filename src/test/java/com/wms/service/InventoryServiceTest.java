@@ -15,6 +15,11 @@ import com.wms.model.user.WarehouseStaff;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -151,6 +156,91 @@ class InventoryServiceTest {
                 inventoryService.findProductById("P001").getQuantity());
 
         assertEquals(0, inventoryService.getTransactionCount());
+    }
+
+    @Test
+    void shouldMaintainConsistentStockDuringConcurrentIssues()
+            throws Exception {
+
+        int workerCount = 20;
+        int issueQuantity = 2;
+
+        ExecutorService executor = Executors.newFixedThreadPool(workerCount);
+
+        CountDownLatch workersReady = new CountDownLatch(workerCount);
+
+        CountDownLatch startSignal = new CountDownLatch(1);
+
+        try {
+            List<Future<Boolean>> results = new java.util.ArrayList<>();
+
+            for (int i = 0; i < workerCount; i++) {
+                results.add(executor.submit(() -> {
+                    workersReady.countDown();
+
+                    if (!startSignal.await(3, TimeUnit.SECONDS)) {
+                        throw new AssertionError(
+                                "Timed out waiting for start signal");
+                    }
+
+                    try {
+                        inventoryService.issueStock(
+                                "P001",
+                                issueQuantity,
+                                "U002",
+                                "Concurrent issue");
+
+                        return true;
+
+                    } catch (IllegalArgumentException exception) {
+                        return false;
+                    }
+                }));
+            }
+
+            assertTrue(
+                    workersReady.await(3, TimeUnit.SECONDS),
+                    "All workers should be ready");
+
+            startSignal.countDown();
+
+            int successfulIssues = 0;
+            int rejectedIssues = 0;
+
+            for (Future<Boolean> result : results) {
+                if (result.get(5, TimeUnit.SECONDS)) {
+                    successfulIssues++;
+                } else {
+                    rejectedIssues++;
+                }
+            }
+
+            assertEquals(10, successfulIssues);
+            assertEquals(10, rejectedIssues);
+
+            assertEquals(
+                    0,
+                    inventoryService.findProductById("P001").getQuantity());
+
+            assertEquals(
+                    10,
+                    inventoryService.getTransactionCount());
+
+            assertEquals(
+                    20,
+                    inventoryService.getTransactionsForProduct("P001")
+                            .stream()
+                            .mapToInt(StockTransaction::getQuantity)
+                            .sum());
+
+        } finally {
+            startSignal.countDown();
+            executor.shutdownNow();
+
+            assertTrue(
+                    executor.awaitTermination(5, TimeUnit.SECONDS),
+                    "Executor should terminate");
+        }
     }
 
     @Test
@@ -456,5 +546,169 @@ class InventoryServiceTest {
 
         assertEquals(20, inventoryService.findProductById("P001").getQuantity());
         assertEquals(0, inventoryService.getTransactionCount());
+    }
+
+    @Test
+    void shouldMaintainConsistentStockDuringConcurrentReceipts()
+            throws Exception {
+
+        int workerCount = 20;
+        int receiptQuantity = 2;
+
+        ExecutorService executor = Executors.newFixedThreadPool(workerCount);
+
+        CountDownLatch workersReady = new CountDownLatch(workerCount);
+
+        CountDownLatch startSignal = new CountDownLatch(1);
+
+        try {
+            List<Future<?>> results = new java.util.ArrayList<>();
+
+            for (int i = 0; i < workerCount; i++) {
+                results.add(executor.submit(() -> {
+                    workersReady.countDown();
+
+                    if (!startSignal.await(3, TimeUnit.SECONDS)) {
+                        throw new AssertionError(
+                                "Timed out waiting for start signal");
+                    }
+
+                    inventoryService.receiveStock(
+                            "P001",
+                            receiptQuantity,
+                            "U001",
+                            "Concurrent receipt");
+
+                    return null;
+                }));
+            }
+
+            assertTrue(
+                    workersReady.await(3, TimeUnit.SECONDS),
+                    "All workers should be ready");
+
+            startSignal.countDown();
+
+            for (Future<?> result : results) {
+                result.get(5, TimeUnit.SECONDS);
+            }
+
+            assertEquals(
+                    60,
+                    inventoryService.findProductById("P001").getQuantity());
+
+            assertEquals(
+                    20,
+                    inventoryService.getTransactionCount());
+
+            assertEquals(
+                    40,
+                    inventoryService.getTransactionsForProduct("P001")
+                            .stream()
+                            .mapToInt(StockTransaction::getQuantity)
+                            .sum());
+
+        } finally {
+            startSignal.countDown();
+            executor.shutdownNow();
+
+            assertTrue(
+                    executor.awaitTermination(5, TimeUnit.SECONDS),
+                    "Executor should terminate");
+        }
+    }
+
+    @Test
+    void shouldMaintainConsistentStockDuringMixedConcurrentOperations()
+            throws Exception {
+
+        int workerCount = 20;
+
+        inventoryService.receiveStock(
+                "P001", 80, "U001", "Initial concurrency setup");
+
+        ExecutorService executor = Executors.newFixedThreadPool(workerCount * 2);
+
+        CountDownLatch workersReady = new CountDownLatch(workerCount * 2);
+
+        CountDownLatch startSignal = new CountDownLatch(1);
+
+        try {
+            List<Future<?>> results = new java.util.ArrayList<>();
+
+            for (int i = 0; i < workerCount; i++) {
+
+                results.add(executor.submit(() -> {
+                    workersReady.countDown();
+
+                    if (!startSignal.await(3, TimeUnit.SECONDS)) {
+                        throw new AssertionError(
+                                "Timed out waiting for start signal");
+                    }
+
+                    inventoryService.receiveStock(
+                            "P001", 5, "U001", "Concurrent receipt");
+
+                    return null;
+                }));
+
+                results.add(executor.submit(() -> {
+                    workersReady.countDown();
+
+                    if (!startSignal.await(3, TimeUnit.SECONDS)) {
+                        throw new AssertionError(
+                                "Timed out waiting for start signal");
+                    }
+
+                    inventoryService.issueStock(
+                            "P001", 2, "U002", "Concurrent issue");
+
+                    return null;
+                }));
+            }
+
+            assertTrue(
+                    workersReady.await(3, TimeUnit.SECONDS),
+                    "All workers should be ready");
+
+            startSignal.countDown();
+
+            for (Future<?> result : results) {
+                result.get(5, TimeUnit.SECONDS);
+            }
+
+            assertEquals(
+                    160,
+                    inventoryService.findProductById("P001").getQuantity());
+
+            assertEquals(
+                    41,
+                    inventoryService.getTransactionCount());
+
+            int totalReceived = inventoryService
+                    .getTransactionsForProduct("P001")
+                    .stream()
+                    .filter(StockReceipt.class::isInstance)
+                    .mapToInt(StockTransaction::getQuantity)
+                    .sum();
+
+            int totalIssued = inventoryService
+                    .getTransactionsForProduct("P001")
+                    .stream()
+                    .filter(StockIssue.class::isInstance)
+                    .mapToInt(StockTransaction::getQuantity)
+                    .sum();
+
+            assertEquals(180, totalReceived);
+            assertEquals(40, totalIssued);
+
+        } finally {
+            startSignal.countDown();
+            executor.shutdownNow();
+
+            assertTrue(
+                    executor.awaitTermination(5, TimeUnit.SECONDS),
+                    "Executor should terminate");
+        }
     }
 }
