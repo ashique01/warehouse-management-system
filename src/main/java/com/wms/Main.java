@@ -1,60 +1,41 @@
-
 package com.wms;
 
+import com.wms.persistence.PersistenceCoordinator;
+import com.wms.ui.console.ConsoleUI;
+import com.wms.ui.swing.SwingUI;
+
 import java.io.IOException;
+import java.util.Arrays;
 
 public class Main {
 
     public static void main(String[] args) {
 
-        System.out.println("======================================");
-        System.out.println("     WAREHOUSE MANAGEMENT SYSTEM");
-        System.out.println("======================================");
+        boolean consoleMode = Arrays.stream(args)
+                .anyMatch("--cli"::equals);
+
+        if (!consoleMode) {
+            SwingUI.start();
+            return;
+        }
 
         try {
             ApplicationContext context = new ApplicationContext();
 
-            System.out.println("\nApplication started successfully.");
-            System.out.println("--------------------------------------");
+            PersistenceCoordinator persistence =
+                    new PersistenceCoordinator(context);
 
-            System.out.println(
-                    "Data directory: "
-                            + context.getDataDirectory()
-            );
+            ConsoleUI consoleUI =
+                    new ConsoleUI(context, persistence);
 
-            System.out.println("\nLoaded records:");
-            System.out.println(
-                    "Users:               "
-                            + context.getUserService().getUserCount()
-            );
-            System.out.println(
-                    "Products:            "
-                            + context.getInventoryService().getProductCount()
-            );
-            System.out.println(
-                    "Stock transactions:  "
-                            + context.getInventoryService().getTransactionCount()
-            );
-            System.out.println(
-                    "Attendance records:   "
-                            + context.getAttendanceService().getRecordCount()
-            );
-            System.out.println(
-                    "Evaluations:          "
-                            + context.getEvaluationService().getEvaluationCount()
-            );
-            System.out.println(
-                    "Points transactions: "
-                            + context.getPointsService().getTransactionCount()
-            );
-
-            System.out.println("--------------------------------------");
+            consoleUI.start();
 
         } catch (IOException | IllegalStateException
                  | IllegalArgumentException exception) {
 
-            System.err.println("\nApplication startup failed.");
+            System.err.println("\nWMS startup failed.");
             System.err.println("Reason: " + exception.getMessage());
+
             System.exit(1);
         }
     }

@@ -198,7 +198,7 @@ class ApplicationContextTest {
     }
 
     @Test
-    void shouldRejectAttendanceRecordedByNonManager() throws IOException {
+    void shouldAllowAttendanceRecordedByAdmin() throws IOException {
         FileManager fileManager = new FileManager(tempDir);
 
         writeCsv(fileManager, "users.csv",
@@ -216,9 +216,9 @@ class ApplicationContextTest {
                         List.of("ATT001", "STF001", "2026-12-21",
                                 "PRESENT", "ADM001", "On time")));
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> new ApplicationContext(tempDir));
+        ApplicationContext context = new ApplicationContext(tempDir);
+
+        assertEquals(1, context.getAttendanceService().getRecordCount());
     }
 
     @Test

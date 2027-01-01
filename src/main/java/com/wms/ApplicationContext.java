@@ -3,8 +3,6 @@ package com.wms;
 
 import com.wms.concurrent.ApplicationLock;
 
-
-
 import com.wms.model.inventory.Product;
 import com.wms.model.transaction.StockIssue;
 import com.wms.model.transaction.StockReceipt;
@@ -16,7 +14,6 @@ import com.wms.model.attendance.AttendanceRecord;
 import com.wms.model.evaluation.Evaluation;
 import com.wms.model.points.PointsTransaction;
 import com.wms.model.transaction.StockTransaction;
-
 
 import com.wms.persistence.AttendanceRepository;
 import com.wms.persistence.EvaluationRepository;
@@ -290,7 +287,7 @@ public final class ApplicationContext {
                                         record.getEmployeeId(),
                                         "Attendance record " + record.getRecordId());
 
-                        requireManager(
+                        requireAttendanceRecorder(
                                         usersById,
                                         record.getRecordedByUserId(),
                                         "Attendance record " + record.getRecordId()
@@ -399,6 +396,22 @@ public final class ApplicationContext {
                 }
 
                 return manager;
+        }
+
+        private User requireAttendanceRecorder(
+                        Map<String, User> usersById,
+                        String userId,
+                        String context) {
+
+                User user = requireUser(usersById, userId, context);
+
+                if (!(user instanceof Admin || user instanceof WarehouseManager)) {
+                        throw new IllegalStateException(
+                                        context + " must reference an administrator "
+                                                        + "or warehouse manager: " + userId);
+                }
+
+                return user;
         }
 
         private void requireOptionalManager(
